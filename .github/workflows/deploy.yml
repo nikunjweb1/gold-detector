@@ -16,10 +16,15 @@ jobs:
           username: ubuntu
           key: ${{ secrets.SSH_KEY }}
           script: |
-            sudo apt-get update && sudo apt-get install -y python3-pip git
+            sudo apt-get update && sudo apt-get install -y python3-pip git curl
             pip3 install fastapi uvicorn requests --break-system-packages
-            sudo iptables -C INPUT -m state --state NEW -p tcp --dport 8000 -j ACCEPT 2>/dev/null || sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 8000 -j ACCEPT
+            sudo iptables -I INPUT 1 -p tcp --dport 8000 -j ACCEPT
+            if command -v ufw >/dev/null 2>&1; then sudo ufw allow 8000/tcp || true; fi
             rm -rf ~/gold-detector
             git clone https://github.com/nikunjweb1/gold-detector.git ~/gold-detector
             cp ~/gold-detector/btc_gold_detector-v6.py ~/
             sudo systemctl restart scanner
+            sleep 4
+            sudo systemctl status scanner --no-pager || true
+            echo "=== LOCAL TEST ==="
+            curl -I http://localhost:8000 || (sudo journalctl -u scanner -n 30 --no-pager && exit 1)
