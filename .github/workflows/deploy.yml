@@ -16,13 +16,36 @@ jobs:
           username: ubuntu
           key: ${{ secrets.SSH_KEY }}
           script: |
-            sudo apt-get update && sudo apt-get install -y python3-pip git curl
+            sudo apt-get update && sudo apt-get install -y python3-pip git curl psmisc
             pip3 install fastapi uvicorn requests --break-system-packages
             sudo iptables -I INPUT 1 -p tcp --dport 8000 -j ACCEPT
             if command -v ufw >/dev/null 2>&1; then sudo ufw allow 8000/tcp || true; fi
             rm -rf ~/gold-detector
             git clone https://github.com/nikunjweb1/gold-detector.git ~/gold-detector
-            cp ~/gold-detector/btc_gold_detector-v6.py ~/
+            cp ~/gold-detector/btc_gold_detector-v6.py ~/btc_gold_detector-v6.py
+            echo "=== CHECKING URL IN FILE ==="
+            grep -n "BYBIT_TICKERS_URL" ~/btc_gold_detector-v6.py || true
+            sudo systemctl stop scanner || true
+            sudo pkill -f btc_gold_detector || true
+            sudo fuser -k 8000/tcp || true
+            sleep 2
+            sudo tee /etc/systemd/system/scanner.service > /dev/null <<'EOF'
+            [Unit]
+            Description=Gold Detector v6 Scanner
+            After=network.target
+
+            [Service]
+            User=ubuntu
+            WorkingDirectory=/home/ubuntu
+            ExecStart=/usr/bin/python3 /home/ubuntu/btc_gold_detector-v6.py
+            Restart=always
+            RestartSec=3
+
+            [Install]
+            WantedBy=multi-user.target
+            EOF
+            sudo systemctl daemon-reload
+            sudo systemctl enable scanner
             sudo systemctl restart scanner
             sleep 4
             sudo systemctl status scanner --no-pager || true
