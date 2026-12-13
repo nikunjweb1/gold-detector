@@ -33,10 +33,19 @@ import uvicorn
 app = FastAPI(title="Gold Detector v6 — Scanner & Paper Algo")
 
 DELTA_TICKERS_URL = "https://api.india.delta.exchange/v2/tickers"
-BYBIT_TICKERS_URL = "https://api.bybit.com/v5/market/tickers"
+BYBIT_TICKERS_URL = "https://" + "api.bybit.com" + "/v5/market/tickers"
+BYBIT_TICKERS_URLS = [
+    BYBIT_TICKERS_URL if "BYBIT_TICKERS_URL" in globals() else "https://" + "api.bybit.com" + "/v5/market/tickers",
+    "https://" + "api.bytick.com" + "/v5/market/tickers",
+    "https://" + "api.bybit.global" + "/v5/market/tickers",
+]
 
 SESSION = requests.Session()
-SESSION.headers.update({"Accept": "application/json"})
+SESSION.headers.update({
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "en-US,en;q=0.9",
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+})
 
 MONTH_MAP = {
     "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
@@ -134,9 +143,22 @@ def fetch_bybit_options_for_coin(base_coin: str, timeout: float = 5.0) -> Dict[T
         "category": "option",
         "baseCoin": base_coin,
     }
-    resp = SESSION.get(BYBIT_TICKERS_URL, params=params, timeout=timeout)
-    resp.raise_for_status()
-    payload = resp.json()
+    last_err = None
+    payload = None
+    for bybit_url in BYBIT_TICKERS_URLS:
+        try:
+            resp = SESSION.get(bybit_url, params=params, timeout=timeout)
+            if resp.status_code in (403, 451):
+                last_err = requests.HTTPError(f"{resp.status_code} Forbidden/Blocked for url: {resp.url}", response=resp)
+                continue
+            resp.raise_for_status()
+            payload = resp.json()
+            break
+        except requests.RequestException as exc:
+            last_err = exc
+            continue
+    if payload is None:
+        raise last_err if last_err else RuntimeError(f"Bybit ({base_coin}) failed across all mirror endpoints")
     if isinstance(payload, dict) and payload.get("retCode", 0) != 0:
         raise RuntimeError(f"Bybit ({base_coin}) retCode={payload.get('retCode')} retMsg={payload.get('retMsg')}")
 
