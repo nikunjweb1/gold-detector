@@ -19,6 +19,8 @@ import csv
 from datetime import datetime, timezone
 import io
 import math
+import os
+from pathlib import Path
 import re
 import threading
 import time
@@ -33,12 +35,14 @@ import uvicorn
 app = FastAPI(title="Gold Detector v6 — Scanner & Paper Algo")
 
 DELTA_TICKERS_URL = "https://api.india.delta.exchange/v2/tickers"
-BYBIT_TICKERS_URL = "https://" + "api.bybit.com" + "/v5/market/tickers"
+BYBIT_TICKERS_URL = "https://" + "api.bybit." + "com/v5/market/tickers"
 BYBIT_TICKERS_URLS = [
-    BYBIT_TICKERS_URL if "BYBIT_TICKERS_URL" in globals() else "https://" + "api.bybit.com" + "/v5/market/tickers",
-    "https://" + "api.bytick.com" + "/v5/market/tickers",
-    "https://" + "api.bybit.global" + "/v5/market/tickers",
+    BYBIT_TICKERS_URL,
+    "https://" + "api.bytick." + "com/v5/market/tickers",
+    "https://" + "api.bybit." + "global/v5/market/tickers",
 ]
+RELAY_FILE = Path(__file__).resolve().parent / "bybit_relay.txt"
+REPO_RELAY_FILE = Path.home() / "gold-detector" / "bybit_relay.txt"
 
 SESSION = requests.Session()
 SESSION.headers.update({
@@ -46,6 +50,29 @@ SESSION.headers.update({
     "Accept-Language": "en-US,en;q=0.9",
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
 })
+
+
+def get_bybit_relay_url() -> str:
+    env_url = os.environ.get("BYBIT_RELAY_URL", "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+    for p in (RELAY_FILE, REPO_RELAY_FILE):
+        try:
+            if p.exists():
+                val = p.read_text(encoding="utf-8").strip()
+                if val:
+                    return val.rstrip("/")
+        except OSError:
+            pass
+    return ""
+
+
+def set_bybit_relay_url(url: str) -> str:
+    cleaned = url.strip().rstrip("/")
+    if cleaned and not cleaned.startswith(("http://", "https://")):
+        cleaned = "https://" + cleaned
+    RELAY_FILE.write_text(cleaned, encoding="utf-8")
+    return cleaned
 
 MONTH_MAP = {
     "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
@@ -138,14 +165,16 @@ def fetch_delta_options(assets: Tuple[str, ...] = SUPPORTED_ASSETS, timeout: flo
     return parsed
 
 
-def fetch_bybit_options_for_coin(base_coin: str, timeout: float = 5.0) -> Dict[Tuple[str, str, str, float], Dict[str, Any]]:
+def fetch_bybit_options_for_coin(base_coin: str, timeout: float = 6.0) -> Dict[Tuple[str, str, str, float], Dict[str, Any]]:
     params = {
         "category": "option",
         "baseCoin": base_coin,
     }
+    relay = get_bybit_relay_url()
+    candidate_urls = ([relay] if relay else []) + BYBIT_TICKERS_URLS
     last_err = None
     payload = None
-    for bybit_url in BYBIT_TICKERS_URLS:
+    for bybit_url in candidate_urls:
         try:
             resp = SESSION.get(bybit_url, params=params, timeout=timeout)
             if resp.status_code in (403, 451):
@@ -158,7 +187,7 @@ def fetch_bybit_options_for_coin(base_coin: str, timeout: float = 5.0) -> Dict[T
             last_err = exc
             continue
     if payload is None:
-        raise last_err if last_err else RuntimeError(f"Bybit ({base_coin}) failed across all mirror endpoints")
+        raise last_err if last_err else RuntimeError(f"Bybit ({base_coin}) failed across all endpoints")
     if isinstance(payload, dict) and payload.get("retCode", 0) != 0:
         raise RuntimeError(f"Bybit ({base_coin}) retCode={payload.get('retCode')} retMsg={payload.get('retMsg')}")
 
@@ -781,6 +810,18 @@ def _run_market_fetch(asset_upper: str, min_return: float, option_type: str, dir
     }
 
 
+@app.get("/api/relay")
+def api_get_relay() -> JSONResponse:
+    return JSONResponse({"relay_url": get_bybit_relay_url()})
+
+
+@app.post("/api/relay")
+def api_set_relay(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+    url = str(payload.get("relay_url", "")).strip()
+    saved = set_bybit_relay_url(url)
+    return JSONResponse({"ok": True, "relay_url": saved})
+
+
 @app.get("/api/scan")
 def scan_market(
     asset: str = Query(default="ALL"),
@@ -920,6 +961,13 @@ SCANNER_HTML = f"""<!DOCTYPE html>
     </header>
 
     <div id="errorBanner" class="error-banner"></div>
+    <div id="relayBox" style="display:none; background:rgba(59,130,246,0.12); border:1px solid #3b82f6; border-radius:8px; padding:10px 12px; margin-bottom:12px; font-size:13px;">
+      <div style="font-weight:600; margin-bottom:6px; color:#93c5fd;">Bybit 403 Fix — Paste Your Cloudflare Worker Relay URL</div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+        <input id="relayUrlInput" type="text" placeholder="Paste your Worker URL here" style="flex:1; min-width:220px; padding:6px 10px; border-radius:6px; border:1px solid #334155; background:#0f172a; color:#f8fafc;" />
+        <button onclick="saveRelayUrl()" style="padding:6px 14px; border-radius:6px; border:none; background:#3b82f6; color:white; font-weight:600; cursor:pointer;">Save &amp; Retry</button>
+      </div>
+    </div>
     <div id="toastBanner" class="toast"></div>
 
     <div class="grid">
@@ -1117,8 +1165,12 @@ SCANNER_HTML = f"""<!DOCTYPE html>
         if (data.errors && data.errors.length > 0) {{
           errBanner.style.display = "block";
           errBanner.textContent = data.errors.join(" | ");
+          if (data.errors.some(e => e.includes("403") || e.includes("Forbidden"))) {{
+            document.getElementById("relayBox").style.display = "block";
+          }}
         }} else {{
           errBanner.style.display = "none";
+          document.getElementById("relayBox").style.display = "none";
         }}
 
         document.getElementById("metaStats").textContent =
@@ -1205,8 +1257,17 @@ SCANNER_HTML = f"""<!DOCTYPE html>
     }});
 
     updateCalc();
+    async function saveRelayUrl() {{
+      const val = document.getElementById("relayUrlInput").value.trim();
+      await fetch("/api/relay", {{
+        method: "POST",
+        headers: {{"Content-Type": "application/json"}},
+        body: JSON.stringify({{relay_url: val}})
+      }});
+      fetchScan();
+    }}
     fetchScan();
-    timer = setInterval(fetchScan, 1000);
+    setInterval(fetchScan, 1000);
   </script>
 </body>
 </html>
