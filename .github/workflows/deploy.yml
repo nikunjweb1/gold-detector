@@ -1,0 +1,25 @@
+name: Deploy to Oracle Cloud
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy and Start Server
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: 129.203.83.110
+          username: ubuntu
+          key: ${{ secrets.SSH_KEY }}
+          script: |
+            sudo apt-get update && sudo apt-get install -y python3-pip git
+            pip3 install fastapi uvicorn requests --break-system-packages
+            sudo iptables -C INPUT -m state --state NEW -p tcp --dport 8000 -j ACCEPT 2>/dev/null || sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 8000 -j ACCEPT
+            rm -rf ~/gold-detector
+            git clone https://github.com/nikunjweb1/gold-detector.git ~/gold-detector
+            cp ~/gold-detector/btc_gold_detector-v6.py ~/
+            sudo systemctl restart scanner
