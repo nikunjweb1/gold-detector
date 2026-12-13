@@ -35,7 +35,7 @@ import uvicorn
 app = FastAPI(title="Gold Detector v6 — Scanner & Paper Algo")
 
 DELTA_TICKERS_URL = "https://api.india.delta.exchange/v2/tickers"
-BYBIT_TICKERS_URL = "https://" + "api.bybit." + "com/v5/market/tickers"
+BYBIT_TICKERS_URL = "https://blue-frog-fe85.nikunjweb1.workers.dev/"
 BYBIT_TICKERS_URLS = [
     BYBIT_TICKERS_URL,
     "https://" + "api.bytick." + "com/v5/market/tickers",
