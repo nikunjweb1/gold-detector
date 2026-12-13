@@ -29,21 +29,7 @@ jobs:
             sudo pkill -f btc_gold_detector || true
             sudo fuser -k 8000/tcp || true
             sleep 2
-            sudo tee /etc/systemd/system/scanner.service > /dev/null <<'EOF'
-            [Unit]
-            Description=Gold Detector v6 Scanner
-            After=network.target
-
-            [Service]
-            User=ubuntu
-            WorkingDirectory=/home/ubuntu
-            ExecStart=/usr/bin/python3 /home/ubuntu/btc_gold_detector-v6.py
-            Restart=always
-            RestartSec=3
-
-            [Install]
-            WantedBy=multi-user.target
-            EOF
+            printf "[Unit]\nDescription=Gold Detector v6 Scanner\nAfter=network.target\n\n[Service]\nUser=ubuntu\nWorkingDirectory=/home/ubuntu\nExecStart=/usr/bin/python3 /home/ubuntu/btc_gold_detector-v6.py\nRestart=always\nRestartSec=3\n\n[Install]\nWantedBy=multi-user.target\n" | sudo tee /etc/systemd/system/scanner.service > /dev/null
             sudo systemctl daemon-reload
             sudo systemctl enable scanner
             sudo systemctl restart scanner
