@@ -14,13 +14,14 @@ Run:
     python btc_gold_detector-v6.py
 """
 
+from contextlib import asynccontextmanager
 from concurrent.futures import ThreadPoolExecutor
 import csv
 from datetime import datetime, timezone
 import io
+import json
 import math
 import os
-from pathlib import Path
 import re
 import threading
 import time
@@ -32,17 +33,10 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 import requests
 import uvicorn
 
-app = FastAPI(title="Gold Detector v6 — Scanner & Paper Algo")
+LEDGER_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "paper_ledger.json")
 
 DELTA_TICKERS_URL = "https://api.india.delta.exchange/v2/tickers"
 BYBIT_TICKERS_URL = "https://blue-frog-fe85.nikunjweb1.workers.dev/"
-BYBIT_TICKERS_URLS = [
-    BYBIT_TICKERS_URL,
-    "https://" + "api.bytick." + "com/v5/market/tickers",
-    "https://" + "api.bybit." + "global/v5/market/tickers",
-]
-RELAY_FILE = Path(__file__).resolve().parent / "bybit_relay.txt"
-REPO_RELAY_FILE = Path.home() / "gold-detector" / "bybit_relay.txt"
 
 SESSION = requests.Session()
 SESSION.headers.update({
@@ -50,29 +44,6 @@ SESSION.headers.update({
     "Accept-Language": "en-US,en;q=0.9",
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
 })
-
-
-def get_bybit_relay_url() -> str:
-    env_url = os.environ.get("BYBIT_RELAY_URL", "").strip()
-    if env_url:
-        return env_url.rstrip("/")
-    for p in (RELAY_FILE, REPO_RELAY_FILE):
-        try:
-            if p.exists():
-                val = p.read_text(encoding="utf-8").strip()
-                if val:
-                    return val.rstrip("/")
-        except OSError:
-            pass
-    return ""
-
-
-def set_bybit_relay_url(url: str) -> str:
-    cleaned = url.strip().rstrip("/")
-    if cleaned and not cleaned.startswith(("http://", "https://")):
-        cleaned = "https://" + cleaned
-    RELAY_FILE.write_text(cleaned, encoding="utf-8")
-    return cleaned
 
 MONTH_MAP = {
     "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
@@ -165,29 +136,14 @@ def fetch_delta_options(assets: Tuple[str, ...] = SUPPORTED_ASSETS, timeout: flo
     return parsed
 
 
-def fetch_bybit_options_for_coin(base_coin: str, timeout: float = 6.0) -> Dict[Tuple[str, str, str, float], Dict[str, Any]]:
+def fetch_bybit_options_for_coin(base_coin: str, timeout: float = 5.0) -> Dict[Tuple[str, str, str, float], Dict[str, Any]]:
     params = {
         "category": "option",
         "baseCoin": base_coin,
     }
-    relay = get_bybit_relay_url()
-    candidate_urls = ([relay] if relay else []) + BYBIT_TICKERS_URLS
-    last_err = None
-    payload = None
-    for bybit_url in candidate_urls:
-        try:
-            resp = SESSION.get(bybit_url, params=params, timeout=timeout)
-            if resp.status_code in (403, 451):
-                last_err = requests.HTTPError(f"{resp.status_code} Forbidden/Blocked for url: {resp.url}", response=resp)
-                continue
-            resp.raise_for_status()
-            payload = resp.json()
-            break
-        except requests.RequestException as exc:
-            last_err = exc
-            continue
-    if payload is None:
-        raise last_err if last_err else RuntimeError(f"Bybit ({base_coin}) failed across all endpoints")
+    resp = SESSION.get(BYBIT_TICKERS_URL, params=params, timeout=timeout)
+    resp.raise_for_status()
+    payload = resp.json()
     if isinstance(payload, dict) and payload.get("retCode", 0) != 0:
         raise RuntimeError(f"Bybit ({base_coin}) retCode={payload.get('retCode')} retMsg={payload.get('retMsg')}")
 
@@ -444,48 +400,128 @@ def compute_arbitrage_rows(
     return rows
 
 
+def _send_telegram_async(bot_token: str, chat_id: str, text: str) -> None:
+    if not bot_token or not chat_id:
+        return
+    def _worker() -> None:
+        try:
+            requests.post(
+                f"https://api.telegram.org/bot{bot_token}/sendMessage",
+                json={"chat_id": chat_id, "text": text},
+                timeout=6.0,
+            )
+        except Exception:
+            pass
+    threading.Thread(target=_worker, daemon=True).start()
+
+
 class PaperTradingEngine:
-    def __init__(self) -> None:
+    def __init__(self, ledger_path: str = LEDGER_PATH) -> None:
         self.lock = threading.Lock()
-        self.reset(starting_capital_inr=100000.0)
+        self.ledger_path = ledger_path
+        self.last_bg_tick_utc: str = "—"
+        self.last_bg_tick_ts: float = 0.0
+        self.last_bg_error: str = ""
+        self.bg_tick_count: int = 0
+        self._last_save_ts: float = 0.0
+        self._init_defaults(starting_capital_inr=100000.0)
+        self._load_from_disk()
+
+    def _init_defaults(self, starting_capital_inr: float = 100000.0) -> None:
+        half = round(starting_capital_inr / 2.0, 2)
+        self.algo_enabled = False
+        self.starting_capital_inr = starting_capital_inr
+        self.delta_cash_inr = half
+        self.shark_cash_inr = half
+        self.config: Dict[str, Any] = {
+            "assets": "ALL",
+            "min_return_pct": 50.0,
+            "max_open_trades": 3,
+            "liquidity_usage_pct": 50.0,
+            "min_qty": 0.01,
+            "max_alloc_pct": 20.0,
+            "delta_rate": 85.0,
+            "shark_rate": 102.0,
+            "fee_per_leg_usd": 1.5,
+            "scan_interval_sec": 5.0,
+            "telegram_bot_token": "",
+            "telegram_chat_id": "",
+        }
+        self.open_positions: List[Dict[str, Any]] = []
+        self.closed_trades: List[Dict[str, Any]] = []
+
+    def _save_to_disk_locked(self) -> None:
+        data = {
+            "algo_enabled": self.algo_enabled,
+            "starting_capital_inr": self.starting_capital_inr,
+            "delta_cash_inr": self.delta_cash_inr,
+            "shark_cash_inr": self.shark_cash_inr,
+            "config": self.config,
+            "open_positions": self.open_positions,
+            "closed_trades": self.closed_trades[:200],
+        }
+        tmp_path = self.ledger_path + ".tmp"
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+            os.replace(tmp_path, self.ledger_path)
+            self._last_save_ts = time.time()
+        except Exception:
+            pass
+
+    def _load_from_disk(self) -> None:
+        if not os.path.exists(self.ledger_path):
+            return
+        try:
+            with open(self.ledger_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                return
+            self.algo_enabled = bool(data.get("algo_enabled", False))
+            self.starting_capital_inr = float(data.get("starting_capital_inr", 100000.0))
+            self.delta_cash_inr = float(data.get("delta_cash_inr", 50000.0))
+            self.shark_cash_inr = float(data.get("shark_cash_inr", 50000.0))
+            saved_cfg = data.get("config") or {}
+            if isinstance(saved_cfg, dict):
+                self.config.update(saved_cfg)
+            self.open_positions = list(data.get("open_positions") or [])
+            self.closed_trades = list(data.get("closed_trades") or [])
+        except Exception:
+            pass
+
+    def _notify(self, msg: str) -> None:
+        tok = str(self.config.get("telegram_bot_token") or "").strip()
+        cid = str(self.config.get("telegram_chat_id") or "").strip()
+        if tok and cid:
+            _send_telegram_async(tok, cid, msg)
 
     def reset(self, starting_capital_inr: float = 100000.0) -> None:
         with self.lock:
-            half = round(starting_capital_inr / 2.0, 2)
-            self.algo_enabled = False
-            self.starting_capital_inr = starting_capital_inr
-            self.delta_cash_inr = half
-            self.shark_cash_inr = half
-            self.config: Dict[str, Any] = {
-                "assets": "ALL",
-                "min_return_pct": 50.0,
-                "max_open_trades": 3,
-                "liquidity_usage_pct": 50.0,
-                "min_qty": 0.01,
-                "max_alloc_pct": 20.0,
-                "delta_rate": 85.0,
-                "shark_rate": 102.0,
-                "fee_per_leg_usd": 1.5,
-            }
-            self.open_positions: List[Dict[str, Any]] = []
-            self.closed_trades: List[Dict[str, Any]] = []
+            self._init_defaults(starting_capital_inr=starting_capital_inr)
+            self._save_to_disk_locked()
 
     def update_config(self, updates: Dict[str, Any]) -> Dict[str, Any]:
         with self.lock:
             for k in (
                 "assets", "min_return_pct", "max_open_trades", "liquidity_usage_pct",
                 "min_qty", "max_alloc_pct", "delta_rate", "shark_rate", "fee_per_leg_usd",
+                "scan_interval_sec", "telegram_bot_token", "telegram_chat_id",
             ):
                 if k in updates and updates[k] is not None:
                     if k == "assets":
                         self.config[k] = str(updates[k]).upper()
                     elif k == "max_open_trades":
                         self.config[k] = max(1, int(updates[k]))
+                    elif k == "scan_interval_sec":
+                        self.config[k] = max(2.0, min(60.0, float(updates[k])))
+                    elif k in ("telegram_bot_token", "telegram_chat_id"):
+                        self.config[k] = str(updates[k]).strip()
                     else:
                         self.config[k] = float(updates[k])
             if "algo_enabled" in updates:
                 self.config_algo = bool(updates["algo_enabled"])
                 self.algo_enabled = self.config_algo
+            self._save_to_disk_locked()
             return dict(self.config)
 
     def _compute_mtm(self, pos: Dict[str, Any], cur_d_bid: float, cur_b_ask: float) -> Tuple[float, float]:
@@ -574,6 +610,7 @@ class PaperTradingEngine:
             pos = self._open_trade_locked(row, use_qty, source_mode="MANUAL")
             if pos is None:
                 return None, "Insufficient virtual cash/margin on Delta or CoinSwitch/Shark."
+            self._save_to_disk_locked()
             return pos, "OK"
 
     def _close_position_locked(self, pos: Dict[str, Any], delta_exit_usd: float, shark_exit_usd: float, reason: str, exit_fee_legs: int = 1) -> Dict[str, Any]:
@@ -630,13 +667,15 @@ class PaperTradingEngine:
             for idx, pos in enumerate(self.open_positions):
                 if pos["id"] == trade_id:
                     self.open_positions.pop(idx)
-                    return self._close_position_locked(
+                    closed = self._close_position_locked(
                         pos,
                         delta_exit_usd=float(pos.get("current_delta_bid") or pos["entry_buy_usd"]),
                         shark_exit_usd=float(pos.get("current_bybit_ask") or pos["entry_sell_usd"]),
                         reason="MANUAL_CLOSE",
                         exit_fee_legs=2,
                     )
+                    self._save_to_disk_locked()
+                    return closed
             return None
 
     def process_tick(
@@ -646,6 +685,7 @@ class PaperTradingEngine:
     ) -> None:
         now_utc = datetime.now(timezone.utc)
         with self.lock:
+            changed = False
             remaining: List[Dict[str, Any]] = []
             for pos in self.open_positions:
                 opt_code = "C" if pos["type"] == "CALL" else "P"
@@ -667,12 +707,18 @@ class PaperTradingEngine:
                             intrinsic = max(0.0, spot - pos["strike"])
                         else:
                             intrinsic = max(0.0, pos["strike"] - spot)
-                    self._close_position_locked(
+                    closed = self._close_position_locked(
                         pos,
                         delta_exit_usd=cur_d_bid,
                         shark_exit_usd=intrinsic,
                         reason="1:30PM_IST_EXPIRY",
                         exit_fee_legs=1,
+                    )
+                    changed = True
+                    self._notify(
+                        f"✅ PAPER TRADE CLOSED (Expiry)\n"
+                        f"{closed['asset']} {closed['expiry']} ${closed['strike']} {closed['type']}\n"
+                        f"Qty: {closed['qty']} | Realized: ${closed['realized_usd']:+.2f} (₹{closed['realized_inr']:+,.0f})"
                     )
                 else:
                     u_inr, u_usd = self._compute_mtm(pos, cur_d_bid, cur_b_ask)
@@ -682,8 +728,12 @@ class PaperTradingEngine:
             self.open_positions = remaining
 
             if not self.algo_enabled:
+                if changed or (self.open_positions and time.time() - self._last_save_ts > 30):
+                    self._save_to_disk_locked()
                 return
             if len(self.open_positions) >= int(self.config["max_open_trades"]):
+                if changed or (self.open_positions and time.time() - self._last_save_ts > 30):
+                    self._save_to_disk_locked()
                 return
 
             open_keys = {(p["asset"], p["type"], p["expiry"], float(p["strike"])) for p in self.open_positions}
@@ -718,6 +768,15 @@ class PaperTradingEngine:
                     opened = self._open_trade_locked(row, row["suggested_qty"], source_mode="AUTO")
                     if opened:
                         open_keys.add(r_key)
+                        changed = True
+                        self._notify(
+                            f"🚀 24/7 AUTO PAPER TRADE OPENED\n"
+                            f"{opened['asset']} {opened['expiry']} ${opened['strike']} {opened['type']}\n"
+                            f"Qty: {opened['qty']} | Buy: ${opened['entry_buy_usd']} | Sell: ${opened['entry_sell_usd']}\n"
+                            f"Exp Profit: ₹{opened['expected_profit_inr']:,.0f} (${opened['expected_profit_usd']:.2f})"
+                        )
+            if changed or (self.open_positions and time.time() - self._last_save_ts > 30):
+                self._save_to_disk_locked()
 
     def snapshot(self) -> Dict[str, Any]:
         with self.lock:
@@ -745,6 +804,11 @@ class PaperTradingEngine:
                 "realized_pnl_usd": round(realized_usd, 2),
                 "unrealized_pnl_inr": round(unrealized_inr, 2),
                 "unrealized_pnl_usd": round(unrealized_usd, 2),
+                "bg_active": self.algo_enabled or len(self.open_positions) > 0,
+                "last_bg_tick_utc": self.last_bg_tick_utc,
+                "last_bg_error": self.last_bg_error,
+                "bg_tick_count": self.bg_tick_count,
+                "ledger_saved": os.path.exists(self.ledger_path),
                 "config": dict(self.config),
                 "open_positions": list(self.open_positions),
                 "closed_trades": list(self.closed_trades[:50]),
@@ -752,6 +816,35 @@ class PaperTradingEngine:
 
 
 PAPER_ENGINE = PaperTradingEngine()
+_BG_STOP = threading.Event()
+
+
+def _background_algo_loop() -> None:
+    while not _BG_STOP.is_set():
+        interval = max(2.0, float(PAPER_ENGINE.config.get("scan_interval_sec", 5.0)))
+        if PAPER_ENGINE.algo_enabled or len(PAPER_ENGINE.open_positions) > 0:
+            try:
+                res = _run_market_fetch("ALL", 50.0, "ALL", "SELL_COINSWITCH_BUY_DELTA", True)
+                PAPER_ENGINE.last_bg_tick_utc = res["timestamp_utc"]
+                PAPER_ENGINE.last_bg_tick_ts = time.time()
+                PAPER_ENGINE.last_bg_error = " | ".join(res["errors"]) if res["errors"] else ""
+                PAPER_ENGINE.bg_tick_count += 1
+            except Exception as exc:
+                PAPER_ENGINE.last_bg_error = str(exc)
+        _BG_STOP.wait(interval)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    t = threading.Thread(target=_background_algo_loop, daemon=True)
+    t.start()
+    try:
+        yield
+    finally:
+        _BG_STOP.set()
+
+
+app = FastAPI(title="Gold Detector v6 — 24/7 Scanner & Paper Algo", lifespan=lifespan)
 
 
 def _run_market_fetch(asset_upper: str, min_return: float, option_type: str, direction: str, only_liquid: bool) -> Dict[str, Any]:
@@ -810,18 +903,6 @@ def _run_market_fetch(asset_upper: str, min_return: float, option_type: str, dir
     }
 
 
-@app.get("/api/relay")
-def api_get_relay() -> JSONResponse:
-    return JSONResponse({"relay_url": get_bybit_relay_url()})
-
-
-@app.post("/api/relay")
-def api_set_relay(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
-    url = str(payload.get("relay_url", "")).strip()
-    saved = set_bybit_relay_url(url)
-    return JSONResponse({"ok": True, "relay_url": saved})
-
-
 @app.get("/api/scan")
 def scan_market(
     asset: str = Query(default="ALL"),
@@ -835,9 +916,36 @@ def scan_market(
 
 @app.get("/api/paper/tick")
 def paper_tick() -> JSONResponse:
+    if (PAPER_ENGINE.algo_enabled or PAPER_ENGINE.open_positions) and (time.time() - PAPER_ENGINE.last_bg_tick_ts) < 2.5:
+        snap = PAPER_ENGINE.snapshot()
+        return JSONResponse({
+            "timestamp_utc": PAPER_ENGINE.last_bg_tick_utc,
+            "errors": [PAPER_ENGINE.last_bg_error] if PAPER_ENGINE.last_bg_error else [],
+            "paper": snap,
+        })
     res = _run_market_fetch("ALL", 50.0, "ALL", "SELL_COINSWITCH_BUY_DELTA", True)
     res.pop("rows", None)
     return JSONResponse(res)
+
+
+@app.post("/api/paper/test-telegram")
+def test_telegram() -> JSONResponse:
+    tok = str(PAPER_ENGINE.config.get("telegram_bot_token") or "").strip()
+    cid = str(PAPER_ENGINE.config.get("telegram_chat_id") or "").strip()
+    if not tok or not cid:
+        return JSONResponse({"ok": False, "message": "Enter Bot Token and Chat ID first, then click Apply Settings."})
+    try:
+        r = requests.post(
+            f"https://api.telegram.org/bot{tok}/sendMessage",
+            json={"chat_id": cid, "text": "✅ Gold Detector v6 24/7 Paper Algo connected!"},
+            timeout=6.0,
+        )
+        data = r.json()
+        if data.get("ok"):
+            return JSONResponse({"ok": True, "message": "Test message sent to Telegram!"})
+        return JSONResponse({"ok": False, "message": f"Telegram error: {data.get('description', r.text)}"})
+    except Exception as exc:
+        return JSONResponse({"ok": False, "message": f"Telegram error: {exc}"})
 
 
 @app.post("/api/paper/config")
@@ -961,13 +1069,6 @@ SCANNER_HTML = f"""<!DOCTYPE html>
     </header>
 
     <div id="errorBanner" class="error-banner"></div>
-    <div id="relayBox" style="display:none; background:rgba(59,130,246,0.12); border:1px solid #3b82f6; border-radius:8px; padding:10px 12px; margin-bottom:12px; font-size:13px;">
-      <div style="font-weight:600; margin-bottom:6px; color:#93c5fd;">Bybit 403 Fix — Paste Your Cloudflare Worker Relay URL</div>
-      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-        <input id="relayUrlInput" type="text" placeholder="Paste your Worker URL here" style="flex:1; min-width:220px; padding:6px 10px; border-radius:6px; border:1px solid #334155; background:#0f172a; color:#f8fafc;" />
-        <button onclick="saveRelayUrl()" style="padding:6px 14px; border-radius:6px; border:none; background:#3b82f6; color:white; font-weight:600; cursor:pointer;">Save &amp; Retry</button>
-      </div>
-    </div>
     <div id="toastBanner" class="toast"></div>
 
     <div class="grid">
@@ -1165,12 +1266,8 @@ SCANNER_HTML = f"""<!DOCTYPE html>
         if (data.errors && data.errors.length > 0) {{
           errBanner.style.display = "block";
           errBanner.textContent = data.errors.join(" | ");
-          if (data.errors.some(e => e.includes("403") || e.includes("Forbidden"))) {{
-            document.getElementById("relayBox").style.display = "block";
-          }}
         }} else {{
           errBanner.style.display = "none";
-          document.getElementById("relayBox").style.display = "none";
         }}
 
         document.getElementById("metaStats").textContent =
@@ -1257,17 +1354,8 @@ SCANNER_HTML = f"""<!DOCTYPE html>
     }});
 
     updateCalc();
-    async function saveRelayUrl() {{
-      const val = document.getElementById("relayUrlInput").value.trim();
-      await fetch("/api/relay", {{
-        method: "POST",
-        headers: {{"Content-Type": "application/json"}},
-        body: JSON.stringify({{relay_url: val}})
-      }});
-      fetchScan();
-    }}
     fetchScan();
-    setInterval(fetchScan, 1000);
+    timer = setInterval(fetchScan, 1000);
   </script>
 </body>
 </html>
@@ -1299,7 +1387,8 @@ PAPER_HTML = f"""<!DOCTYPE html>
         </div>
       </div>
       <div class="status">
-        <span><span class="dot"></span> Live Algo Tick (1s)</span>
+        <span><span class="dot"></span> <span id="bgStatusText">24/7 Server Loop: Standby</span></span>
+        <span id="ledgerBadge" style="color:var(--muted);">Ledger: Ready</span>
         <span id="lastUpdate">—</span>
       </div>
     </header>
@@ -1357,6 +1446,13 @@ PAPER_HTML = f"""<!DOCTYPE html>
         <div class="field"><label>Delta (₹/USD)</label><input id="algoDeltaRate" type="number" value="85" step="0.5" style="width:80px;" /></div>
         <div class="field"><label>Shark/CS (₹)</label><input id="algoSharkRate" type="number" value="102" step="0.5" style="width:80px;" /></div>
         <div class="field"><label>Fee ($/leg)</label><input id="algoFee" type="number" value="1.5" step="0.5" min="0" style="width:80px;" /></div>
+        <div class="field"><label>24/7 Scan (sec)</label><input id="algoScanSec" type="number" value="5" step="1" min="2" max="60" style="width:85px;" /></div>
+      </div>
+      <div class="controls" style="margin-top:10px; margin-bottom:0; padding-top:10px; border-top:1px solid var(--border); align-items:flex-end;">
+        <div class="field"><label>Telegram Bot Token (Optional)</label><input id="tgToken" type="password" placeholder="123456:ABC..." style="width:210px;" /></div>
+        <div class="field"><label>Telegram Chat ID</label><input id="tgChatId" type="text" placeholder="e.g. 987654321" style="width:140px;" /></div>
+        <button id="testTgBtn" class="mini">Test Telegram</button>
+        <span id="tgStatus" style="font-size:12px; color:var(--muted);"></span>
       </div>
     </div>
 
@@ -1394,16 +1490,46 @@ PAPER_HTML = f"""<!DOCTYPE html>
 
   <script>
     let algoEnabled = false;
+    let configHydrated = false;
     function assetClass(a) {{ return a === "BTC" ? "asset-btc" : (a === "ETH" ? "asset-eth" : "asset-xaut"); }}
     function fmtUsd(v) {{ return (v >= 0 ? "+$" : "-$") + Math.abs(v).toFixed(2); }}
     function fmtInr(v) {{ return (v >= 0 ? "+₹" : "-₹") + Math.abs(Math.round(v)).toLocaleString(); }}
 
+    function hydrateConfig(cfg) {{
+      if (!cfg || configHydrated) return;
+      configHydrated = true;
+      if (cfg.assets) document.getElementById("algoAssets").value = cfg.assets;
+      if (cfg.min_return_pct !== undefined) document.getElementById("algoMinReturn").value = cfg.min_return_pct;
+      if (cfg.liquidity_usage_pct !== undefined) document.getElementById("algoLiqPct").value = cfg.liquidity_usage_pct;
+      if (cfg.max_alloc_pct !== undefined) document.getElementById("algoMaxAlloc").value = cfg.max_alloc_pct;
+      if (cfg.max_open_trades !== undefined) document.getElementById("algoMaxTrades").value = cfg.max_open_trades;
+      if (cfg.min_qty !== undefined) document.getElementById("algoMinQty").value = cfg.min_qty;
+      if (cfg.delta_rate !== undefined) document.getElementById("algoDeltaRate").value = cfg.delta_rate;
+      if (cfg.shark_rate !== undefined) document.getElementById("algoSharkRate").value = cfg.shark_rate;
+      if (cfg.fee_per_leg_usd !== undefined) document.getElementById("algoFee").value = cfg.fee_per_leg_usd;
+      if (cfg.scan_interval_sec !== undefined) document.getElementById("algoScanSec").value = cfg.scan_interval_sec;
+      if (cfg.telegram_bot_token) document.getElementById("tgToken").value = cfg.telegram_bot_token;
+      if (cfg.telegram_chat_id) document.getElementById("tgChatId").value = cfg.telegram_chat_id;
+    }}
+
     function renderPaper(p) {{
       if (!p) return;
+      hydrateConfig(p.config);
       algoEnabled = !!p.algo_enabled;
       const btn = document.getElementById("toggleAlgoBtn");
-      btn.textContent = algoEnabled ? "Start Paper Algo: ON" : "Start Paper Algo: OFF";
+      btn.textContent = algoEnabled ? "24/7 Paper Algo: ON" : "Start Paper Algo: OFF";
       btn.className = algoEnabled ? "toggle-on" : "";
+
+      const bgText = document.getElementById("bgStatusText");
+      if (p.bg_active) {{
+        bgText.textContent = "24/7 Server Loop: ACTIVE (" + (p.bg_tick_count || 0) + " ticks)";
+        bgText.style.color = "var(--green)";
+      }} else {{
+        bgText.textContent = "24/7 Server Loop: Standby";
+        bgText.style.color = "var(--muted)";
+      }}
+      const ledgerBadge = document.getElementById("ledgerBadge");
+      ledgerBadge.textContent = p.ledger_saved ? "Ledger: Saved on Disk" : "Ledger: Memory";
 
       document.getElementById("kpiEquityInr").textContent = "₹" + Math.round(p.equity_inr).toLocaleString();
       document.getElementById("kpiEquityUsd").textContent = "~$" + Number(p.equity_usd).toFixed(2);
@@ -1500,6 +1626,9 @@ PAPER_HTML = f"""<!DOCTYPE html>
         delta_rate: parseFloat(document.getElementById("algoDeltaRate").value) || 85,
         shark_rate: parseFloat(document.getElementById("algoSharkRate").value) || 102,
         fee_per_leg_usd: parseFloat(document.getElementById("algoFee").value) || 1.5,
+        scan_interval_sec: parseFloat(document.getElementById("algoScanSec").value) || 5,
+        telegram_bot_token: document.getElementById("tgToken").value.trim(),
+        telegram_chat_id: document.getElementById("tgChatId").value.trim(),
       }};
       const res = await fetch("/api/paper/config", {{
         method: "POST",
@@ -1511,7 +1640,17 @@ PAPER_HTML = f"""<!DOCTYPE html>
     }}
 
     document.getElementById("toggleAlgoBtn").addEventListener("click", () => pushAlgoConfig(!algoEnabled));
-    document.getElementById("saveAlgoBtn").addEventListener("click", () => pushAlgoConfig(algoEnabled));
+    document.getElementById("saveAlgoBtn").addEventListener("click", async () => {{
+      await pushAlgoConfig(algoEnabled);
+      document.getElementById("tgStatus").textContent = "Settings saved to server!";
+      setTimeout(() => {{ document.getElementById("tgStatus").textContent = ""; }}, 3000);
+    }});
+    document.getElementById("testTgBtn").addEventListener("click", async () => {{
+      await pushAlgoConfig(algoEnabled);
+      const res = await fetch("/api/paper/test-telegram", {{method: "POST"}});
+      const data = await res.json();
+      document.getElementById("tgStatus").textContent = data.message || "";
+    }});
     document.getElementById("exportCsvBtn").addEventListener("click", () => {{ window.location.href = "/api/paper/export"; }});
     document.getElementById("resetPaperBtn").addEventListener("click", async () => {{
       const res = await fetch("/api/paper/reset", {{method: "POST", headers: {{"Content-Type": "application/json"}}, body: JSON.stringify({{starting_capital_inr: 100000}})}});
