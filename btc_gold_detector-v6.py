@@ -17,11 +17,13 @@ Run:
 from concurrent.futures import ThreadPoolExecutor
 import csv
 from datetime import datetime, timezone
-from contextlib import asynccontextmanager
+import hashlib
+import hmac
 import io
 import json
 import math
 import os
+from pathlib import Path
 import re
 import threading
 import time
@@ -33,20 +35,54 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 import requests
 import uvicorn
 
-DELTA_TICKERS_URL = "https://api.india.delta.exchange/v2/tickers"
-BYBIT_TICKERS_URL = "https://" + "api.bybit." + "com/v5/market/tickers"
+app = FastAPI(title="Gold Detector v6 — Scanner & Paper Algo")
+
+BASE_DIR = Path(__file__).resolve().parent
+PAPER_LEDGER_FILE = BASE_DIR / "paper_ledger.json"
+LIVE_LEDGER_FILE = BASE_DIR / "live_ledger.json"
+LIVE_SECRETS_FILE = BASE_DIR / "live_secrets.json"
+
+DELTA_BASE_URL = "https://" + "api.india.delta.exchange"
+DELTA_TESTNET_URL = "https://" + "cdn-ind.testnet.deltaex.org"
+DELTA_TICKERS_URL = DELTA_BASE_URL + "/v2/tickers"
+BYBIT_TICKERS_URL = "https://" + "blue-frog-fe85.nikunjweb1.workers.dev/"
 BYBIT_TICKERS_URLS = [
     BYBIT_TICKERS_URL,
+    "https://" + "api.bybit." + "com/v5/market/tickers",
     "https://" + "api.bytick." + "com/v5/market/tickers",
     "https://" + "api.bybit." + "global/v5/market/tickers",
 ]
-LEDGER_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "paper_ledger.json")
 
 SESSION = requests.Session()
 SESSION.headers.update({
     "Accept": "application/json, text/plain, */*",
     "Accept-Language": "en-US,en;q=0.9",
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
 })
+
+_RELAY_LOCK = threading.Lock()
+_CUSTOM_BYBIT_RELAY: str = BYBIT_TICKERS_URL
+_BYBIT_CACHE_LOCK = threading.Lock()
+_BYBIT_COIN_CACHE: Dict[str, Tuple[float, Dict[Tuple[str, str, str, float], Dict[str, Any]]]] = {}
+_BYBIT_LAST_OK: Dict[str, float] = {}
+_BYBIT_CACHE_TTL_SEC = 2.5
+_BYBIT_STALE_GRACE_SEC = 25.0
+
+
+def get_bybit_relay() -> str:
+    with _RELAY_LOCK:
+        return _CUSTOM_BYBIT_RELAY
+
+
+def set_bybit_relay(url: str) -> str:
+    clean = (url or "").strip()
+    if clean and not clean.startswith("http"):
+        clean = "https://" + clean
+    with _RELAY_LOCK:
+        global _CUSTOM_BYBIT_RELAY
+        _CUSTOM_BYBIT_RELAY = clean
+    return clean
+
 
 MONTH_MAP = {
     "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
@@ -129,6 +165,7 @@ def fetch_delta_options(assets: Tuple[str, ...] = SUPPORTED_ASSETS, timeout: flo
 
         parsed[key] = {
             "symbol": symbol,
+            "product_id": item.get("product_id"),
             "bid": bid,
             "ask": ask,
             "bid_size": bid_size,
@@ -139,65 +176,46 @@ def fetch_delta_options(assets: Tuple[str, ...] = SUPPORTED_ASSETS, timeout: flo
     return parsed
 
 
-BYBIT_CACHE_LOCK = threading.Lock()
-BYBIT_COIN_CACHE: Dict[str, Dict[str, Any]] = {}
-BYBIT_FRESH_TTL_SEC = 2.5
-BYBIT_STALE_GRACE_SEC = 25.0
-
-
-def fetch_bybit_options_for_coin(base_coin: str, timeout: float = 5.0) -> Dict[Tuple[str, str, str, float], Dict[str, Any]]:
+def fetch_bybit_options_for_coin(base_coin: str, timeout: float = 6.0) -> Dict[Tuple[str, str, str, float], Dict[str, Any]]:
     now = time.time()
-    with BYBIT_CACHE_LOCK:
-        cached = BYBIT_COIN_CACHE.get(base_coin)
-        if cached and (now - cached["ts"]) < BYBIT_FRESH_TTL_SEC:
-            return cached["data"]
+    with _BYBIT_CACHE_LOCK:
+        cached = _BYBIT_COIN_CACHE.get(base_coin)
+        if cached and (now - cached[0]) < _BYBIT_CACHE_TTL_SEC:
+            return cached[1]
 
     params = {
         "category": "option",
         "baseCoin": base_coin,
     }
-    relay = ""
-    if "PAPER_ENGINE" in globals():
-        relay = str(PAPER_ENGINE.config.get("bybit_relay_url") or "").strip()
-    candidate_urls: List[str] = []
-    if relay:
-        candidate_urls.append(relay)
-    for u in BYBIT_TICKERS_URLS:
-        if u not in candidate_urls:
-            candidate_urls.append(u)
+    relay = get_bybit_relay()
+    candidates: List[str] = []
+    for u in ([relay] if relay else []) + BYBIT_TICKERS_URLS:
+        if u and u not in candidates:
+            candidates.append(u)
 
     last_err: Optional[Exception] = None
-    payload = None
-    for attempt in range(2):
-        for bybit_url in candidate_urls:
-            try:
-                resp = SESSION.get(bybit_url, params=params, timeout=timeout)
-                if resp.status_code in (403, 429, 451):
-                    last_err = requests.HTTPError(f"{resp.status_code} Client Error for url: {resp.url}", response=resp)
-                    continue
-                resp.raise_for_status()
-                payload = resp.json()
-                break
-            except requests.RequestException as exc:
-                last_err = exc
+    payload: Any = None
+    for endpoint in candidates:
+        try:
+            resp = SESSION.get(endpoint, params=params, timeout=timeout)
+            if resp.status_code in (403, 429, 451):
+                last_err = requests.HTTPError(f"{resp.status_code} Client Error: Forbidden/RateLimit for url: {resp.url}", response=resp)
                 continue
-        if payload is not None:
+            resp.raise_for_status()
+            payload = resp.json()
             break
-        if attempt == 0:
-            time.sleep(0.25)
+        except requests.RequestException as exc:
+            last_err = exc
+            continue
 
     if payload is None:
-        with BYBIT_CACHE_LOCK:
-            cached = BYBIT_COIN_CACHE.get(base_coin)
-            if cached and (time.time() - cached["ts"]) < BYBIT_STALE_GRACE_SEC:
-                return cached["data"]
+        with _BYBIT_CACHE_LOCK:
+            cached = _BYBIT_COIN_CACHE.get(base_coin)
+            last_ok = _BYBIT_LAST_OK.get(base_coin, 0.0)
+            if cached and (now - last_ok) < _BYBIT_STALE_GRACE_SEC:
+                return cached[1]
         raise last_err if last_err else RuntimeError(f"Bybit ({base_coin}) failed across all endpoints")
-
     if isinstance(payload, dict) and payload.get("retCode", 0) != 0:
-        with BYBIT_CACHE_LOCK:
-            cached = BYBIT_COIN_CACHE.get(base_coin)
-            if cached and (time.time() - cached["ts"]) < BYBIT_STALE_GRACE_SEC:
-                return cached["data"]
         raise RuntimeError(f"Bybit ({base_coin}) retCode={payload.get('retCode')} retMsg={payload.get('retMsg')}")
 
     items = (payload.get("result") or {}).get("list", []) if isinstance(payload, dict) else []
@@ -235,10 +253,9 @@ def fetch_bybit_options_for_coin(base_coin: str, timeout: float = 5.0) -> Dict[T
     if items and not parsed:
         raise RuntimeError(f"Bybit ({base_coin}) returned {len(items)} items but none matched symbol format. Samples: {unparsed_samples}")
 
-    if parsed:
-        with BYBIT_CACHE_LOCK:
-            BYBIT_COIN_CACHE[base_coin] = {"ts": time.time(), "data": parsed}
-
+    with _BYBIT_CACHE_LOCK:
+        _BYBIT_COIN_CACHE[base_coin] = (time.time(), parsed)
+        _BYBIT_LAST_OK[base_coin] = time.time()
     return parsed
 
 
@@ -436,6 +453,7 @@ def compute_arbitrage_rows(
             "strike": strike,
             "expiry": expiry_iso,
             "delta_symbol": d["symbol"],
+            "delta_product_id": d.get("product_id"),
             "bybit_symbol": b["symbol"],
             "delta_bid": d["bid"],
             "delta_ask": d["ask"],
@@ -457,130 +475,48 @@ def compute_arbitrage_rows(
     return rows
 
 
-def send_telegram_alert(bot_token: str, chat_id: str, text: str) -> Tuple[bool, str]:
-    token = (bot_token or "").strip()
-    cid = (chat_id or "").strip()
-    if not token or not cid:
-        return False, "Missing Telegram bot token or chat ID"
-    try:
-        resp = requests.post(
-            f"https://api.telegram.org/bot{token}/sendMessage",
-            json={"chat_id": cid, "text": text, "parse_mode": "HTML"},
-            timeout=5.0,
-        )
-        if resp.status_code == 200:
-            return True, "Sent"
-        return False, f"HTTP {resp.status_code}: {resp.text[:160]}"
-    except Exception as exc:
-        return False, str(exc)
-
-
 class PaperTradingEngine:
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        self.last_bg_tick_utc: str = "—"
-        self.bg_ticks_count: int = 0
-        self.reset(starting_capital_inr=100000.0, save=False)
-        self._load_from_disk()
+        self.reset(starting_capital_inr=100000.0)
 
-    def _default_config(self) -> Dict[str, Any]:
-        return {
-            "assets": "ALL",
-            "min_return_pct": 50.0,
-            "max_open_trades": 3,
-            "liquidity_usage_pct": 50.0,
-            "min_qty": 0.01,
-            "max_alloc_pct": 20.0,
-            "delta_rate": 85.0,
-            "shark_rate": 102.0,
-            "fee_per_leg_usd": 1.5,
-            "scan_interval_sec": 5.0,
-            "tg_bot_token": "",
-            "tg_chat_id": "",
-            "bybit_relay_url": "",
-        }
-
-    def _save_to_disk_locked(self) -> None:
-        state = {
-            "algo_enabled": self.algo_enabled,
-            "starting_capital_inr": self.starting_capital_inr,
-            "delta_cash_inr": self.delta_cash_inr,
-            "shark_cash_inr": self.shark_cash_inr,
-            "config": self.config,
-            "open_positions": self.open_positions,
-            "closed_trades": self.closed_trades[:500],
-        }
-        tmp_path = LEDGER_PATH + ".tmp"
-        try:
-            with open(tmp_path, "w", encoding="utf-8") as fh:
-                json.dump(state, fh, indent=2)
-            os.replace(tmp_path, LEDGER_PATH)
-        except Exception as exc:
-            print(f"[WARN] Failed to save paper ledger: {exc}")
-
-    def _load_from_disk(self) -> None:
-        if not os.path.exists(LEDGER_PATH):
-            return
-        try:
-            with open(LEDGER_PATH, "r", encoding="utf-8") as fh:
-                state = json.load(fh)
-            with self.lock:
-                self.algo_enabled = bool(state.get("algo_enabled", False))
-                self.starting_capital_inr = float(state.get("starting_capital_inr", 100000.0))
-                self.delta_cash_inr = float(state.get("delta_cash_inr", 50000.0))
-                self.shark_cash_inr = float(state.get("shark_cash_inr", 50000.0))
-                cfg = self._default_config()
-                cfg.update(state.get("config") or {})
-                self.config = cfg
-                self.open_positions = list(state.get("open_positions") or [])
-                self.closed_trades = list(state.get("closed_trades") or [])
-            print(f"[INFO] Loaded paper_ledger.json (algo_enabled={self.algo_enabled}, open={len(self.open_positions)}, closed={len(self.closed_trades)})")
-        except Exception as exc:
-            print(f"[WARN] Could not load paper_ledger.json: {exc}")
-
-    def _notify_async(self, msg: str) -> None:
-        token = str(self.config.get("tg_bot_token") or "").strip()
-        cid = str(self.config.get("tg_chat_id") or "").strip()
-        if token and cid:
-            threading.Thread(target=send_telegram_alert, args=(token, cid, msg), daemon=True).start()
-
-    def reset(self, starting_capital_inr: float = 100000.0, save: bool = True) -> None:
+    def reset(self, starting_capital_inr: float = 100000.0) -> None:
         with self.lock:
             half = round(starting_capital_inr / 2.0, 2)
             self.algo_enabled = False
             self.starting_capital_inr = starting_capital_inr
             self.delta_cash_inr = half
             self.shark_cash_inr = half
-            prev_relay = str(getattr(self, "config", {}).get("bybit_relay_url", "")).strip()
-            self.config = self._default_config()
-            if prev_relay:
-                self.config["bybit_relay_url"] = prev_relay
-            self.open_positions = []
-            self.closed_trades = []
-            if save:
-                self._save_to_disk_locked()
+            self.config: Dict[str, Any] = {
+                "assets": "ALL",
+                "min_return_pct": 50.0,
+                "max_open_trades": 3,
+                "liquidity_usage_pct": 50.0,
+                "min_qty": 0.01,
+                "max_alloc_pct": 20.0,
+                "delta_rate": 85.0,
+                "shark_rate": 102.0,
+                "fee_per_leg_usd": 1.5,
+            }
+            self.open_positions: List[Dict[str, Any]] = []
+            self.closed_trades: List[Dict[str, Any]] = []
 
     def update_config(self, updates: Dict[str, Any]) -> Dict[str, Any]:
         with self.lock:
             for k in (
                 "assets", "min_return_pct", "max_open_trades", "liquidity_usage_pct",
                 "min_qty", "max_alloc_pct", "delta_rate", "shark_rate", "fee_per_leg_usd",
-                "scan_interval_sec", "tg_bot_token", "tg_chat_id", "bybit_relay_url",
             ):
                 if k in updates and updates[k] is not None:
                     if k == "assets":
                         self.config[k] = str(updates[k]).upper()
                     elif k == "max_open_trades":
                         self.config[k] = max(1, int(updates[k]))
-                    elif k == "scan_interval_sec":
-                        self.config[k] = max(2.0, min(60.0, float(updates[k])))
-                    elif k in ("tg_bot_token", "tg_chat_id", "bybit_relay_url"):
-                        self.config[k] = str(updates[k]).strip()
                     else:
                         self.config[k] = float(updates[k])
             if "algo_enabled" in updates:
-                self.algo_enabled = bool(updates["algo_enabled"])
-            self._save_to_disk_locked()
+                self.config_algo = bool(updates["algo_enabled"])
+                self.algo_enabled = self.config_algo
             return dict(self.config)
 
     def _compute_mtm(self, pos: Dict[str, Any], cur_d_bid: float, cur_b_ask: float) -> Tuple[float, float]:
@@ -669,7 +605,6 @@ class PaperTradingEngine:
             pos = self._open_trade_locked(row, use_qty, source_mode="MANUAL")
             if pos is None:
                 return None, "Insufficient virtual cash/margin on Delta or CoinSwitch/Shark."
-            self._save_to_disk_locked()
             return pos, "OK"
 
     def _close_position_locked(self, pos: Dict[str, Any], delta_exit_usd: float, shark_exit_usd: float, reason: str, exit_fee_legs: int = 1) -> Dict[str, Any]:
@@ -726,15 +661,13 @@ class PaperTradingEngine:
             for idx, pos in enumerate(self.open_positions):
                 if pos["id"] == trade_id:
                     self.open_positions.pop(idx)
-                    closed = self._close_position_locked(
+                    return self._close_position_locked(
                         pos,
                         delta_exit_usd=float(pos.get("current_delta_bid") or pos["entry_buy_usd"]),
                         shark_exit_usd=float(pos.get("current_bybit_ask") or pos["entry_sell_usd"]),
                         reason="MANUAL_CLOSE",
                         exit_fee_legs=2,
                     )
-                    self._save_to_disk_locked()
-                    return closed
             return None
 
     def process_tick(
@@ -744,7 +677,6 @@ class PaperTradingEngine:
     ) -> None:
         now_utc = datetime.now(timezone.utc)
         with self.lock:
-            changed = False
             remaining: List[Dict[str, Any]] = []
             for pos in self.open_positions:
                 opt_code = "C" if pos["type"] == "CALL" else "P"
@@ -766,16 +698,12 @@ class PaperTradingEngine:
                             intrinsic = max(0.0, spot - pos["strike"])
                         else:
                             intrinsic = max(0.0, pos["strike"] - spot)
-                    closed = self._close_position_locked(
+                    self._close_position_locked(
                         pos,
                         delta_exit_usd=cur_d_bid,
                         shark_exit_usd=intrinsic,
                         reason="1:30PM_IST_EXPIRY",
                         exit_fee_legs=1,
-                    )
-                    changed = True
-                    self._notify_async(
-                        f"🏁 <b>Paper Trade Expired</b>\n{closed['asset']} {closed['expiry']} ${closed['strike']} {closed['type']}\nQty: {closed['qty']} | Realized: ₹{closed['realized_inr']} (${closed['realized_usd']})"
                     )
                 else:
                     u_inr, u_usd = self._compute_mtm(pos, cur_d_bid, cur_b_ask)
@@ -785,12 +713,8 @@ class PaperTradingEngine:
             self.open_positions = remaining
 
             if not self.algo_enabled:
-                if changed:
-                    self._save_to_disk_locked()
                 return
             if len(self.open_positions) >= int(self.config["max_open_trades"]):
-                if changed:
-                    self._save_to_disk_locked()
                 return
 
             open_keys = {(p["asset"], p["type"], p["expiry"], float(p["strike"])) for p in self.open_positions}
@@ -825,12 +749,6 @@ class PaperTradingEngine:
                     opened = self._open_trade_locked(row, row["suggested_qty"], source_mode="AUTO")
                     if opened:
                         open_keys.add(r_key)
-                        changed = True
-                        self._notify_async(
-                            f"⚡ <b>24/7 Paper Algo Opened</b>\n{opened['asset']} {opened['expiry']} ${opened['strike']} {opened['type']}\nQty: {opened['qty']} | Return: {opened['return_pct_entry']}%\nBuy Delta: ${opened['entry_buy_usd']} | Sell CS: ${opened['entry_sell_usd']}"
-                        )
-            if changed:
-                self._save_to_disk_locked()
 
     def snapshot(self) -> Dict[str, Any]:
         with self.lock:
@@ -861,41 +779,562 @@ class PaperTradingEngine:
                 "config": dict(self.config),
                 "open_positions": list(self.open_positions),
                 "closed_trades": list(self.closed_trades[:50]),
-                "last_bg_tick_utc": self.last_bg_tick_utc,
-                "bg_ticks_count": self.bg_ticks_count,
-                "ledger_saved": os.path.exists(LEDGER_PATH),
             }
 
 
-PAPER_ENGINE = PaperTradingEngine()
-BG_STOP_EVENT = threading.Event()
-
-
-def _background_algo_loop() -> None:
-    while not BG_STOP_EVENT.is_set():
-        interval = 5.0
+    def save_to_disk(self) -> None:
         try:
-            with PAPER_ENGINE.lock:
-                should_run = PAPER_ENGINE.algo_enabled or len(PAPER_ENGINE.open_positions) > 0
-                interval = float(PAPER_ENGINE.config.get("scan_interval_sec", 5.0))
-            if should_run:
-                _run_market_fetch("ALL", 50.0, "ALL", "SELL_COINSWITCH_BUY_DELTA", True)
-                PAPER_ENGINE.last_bg_tick_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-                PAPER_ENGINE.bg_ticks_count += 1
+            data = {
+                "algo_enabled": self.algo_enabled,
+                "starting_capital_inr": self.starting_capital_inr,
+                "delta_cash_inr": self.delta_cash_inr,
+                "shark_cash_inr": self.shark_cash_inr,
+                "config": self.config,
+                "open_positions": self.open_positions,
+                "closed_trades": self.closed_trades[:200],
+                "bybit_relay_url": get_bybit_relay(),
+            }
+            tmp = PAPER_LEDGER_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            tmp.replace(PAPER_LEDGER_FILE)
+        except Exception:
+            pass
+
+    def load_from_disk(self) -> bool:
+        if not PAPER_LEDGER_FILE.exists():
+            return False
+        try:
+            data = json.loads(PAPER_LEDGER_FILE.read_text(encoding="utf-8"))
+            with self.lock:
+                self.algo_enabled = bool(data.get("algo_enabled", False))
+                self.starting_capital_inr = float(data.get("starting_capital_inr", 100000.0))
+                self.delta_cash_inr = float(data.get("delta_cash_inr", 50000.0))
+                self.shark_cash_inr = float(data.get("shark_cash_inr", 50000.0))
+                if isinstance(data.get("config"), dict):
+                    self.config.update(data["config"])
+                self.open_positions = list(data.get("open_positions") or [])
+                self.closed_trades = list(data.get("closed_trades") or [])
+            relay = data.get("bybit_relay_url")
+            if relay:
+                set_bybit_relay(str(relay))
+            return True
+        except Exception:
+            return False
+
+
+def send_telegram_alert(bot_token: str, chat_id: str, text: str) -> Tuple[bool, str]:
+    token = (bot_token or "").strip()
+    cid = (chat_id or "").strip()
+    if not token or not cid:
+        return False, "Bot token or Chat ID not set"
+    try:
+        tg_url = "https://" + "api.telegram.org/bot" + token + "/sendMessage"
+        resp = requests.post(
+            tg_url,
+            json={"chat_id": cid, "text": text, "parse_mode": "HTML"},
+            timeout=6.0,
+        )
+        if resp.status_code == 200:
+            return True, "Sent"
+        return False, f"Telegram HTTP {resp.status_code}: {resp.text[:180]}"
+    except Exception as exc:
+        return False, str(exc)
+
+
+PAPER_ENGINE = PaperTradingEngine()
+PAPER_ENGINE.config.setdefault("scan_interval_sec", 5.0)
+PAPER_ENGINE.config.setdefault("tg_bot_token", "")
+PAPER_ENGINE.config.setdefault("tg_chat_id", "")
+PAPER_ENGINE.load_from_disk()
+
+
+class DeltaLiveClient:
+    def __init__(self, api_key: str, api_secret: str, testnet: bool = False) -> None:
+        self.api_key = (api_key or "").strip()
+        self.api_secret = (api_secret or "").strip()
+        self.base_url = DELTA_TESTNET_URL if testnet else DELTA_BASE_URL
+
+    def _request(self, method: str, path: str, query: str = "", body_obj: Optional[Dict[str, Any]] = None, timeout: float = 8.0) -> Dict[str, Any]:
+        if not self.api_key or not self.api_secret:
+            raise RuntimeError("Delta API key/secret not configured")
+        method_u = method.upper()
+        ts = str(int(time.time()))
+        body_str = json.dumps(body_obj, separators=(",", ":")) if body_obj is not None else ""
+        q_part = ("?" + query) if query else ""
+        sig_payload = method_u + ts + path + q_part + body_str
+        signature = hmac.new(self.api_secret.encode("utf-8"), sig_payload.encode("utf-8"), hashlib.sha256).hexdigest()
+
+        headers = {
+            "api-key": self.api_key,
+            "timestamp": ts,
+            "signature": signature,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "gold-detector-live/1.0",
+        }
+        url = f"{self.base_url}{path}{q_part}"
+        resp = requests.request(method_u, url, headers=headers, data=body_str if body_str else None, timeout=timeout)
+        try:
+            data = resp.json()
+        except Exception:
+            resp.raise_for_status()
+            raise RuntimeError(f"Delta invalid JSON: {resp.text[:200]}")
+        if resp.status_code >= 400 or (isinstance(data, dict) and data.get("success") is False):
+            err = data.get("error") if isinstance(data, dict) else resp.text[:200]
+            raise RuntimeError(f"Delta HTTP {resp.status_code}: {err}")
+        return data
+
+    def get_balances(self) -> List[Dict[str, Any]]:
+        data = self._request("GET", "/v2/wallet/balances")
+        return data.get("result") or []
+
+    def place_limit_order(self, product_id: int, size_contracts: int, side: str, limit_price: float, time_in_force: str = "ioc") -> Dict[str, Any]:
+        body = {
+            "product_id": int(product_id),
+            "size": int(size_contracts),
+            "side": side.lower(),
+            "order_type": "limit_order",
+            "limit_price": str(round(limit_price, 4)),
+            "time_in_force": time_in_force,
+        }
+        return self._request("POST", "/v2/orders", body_obj=body)
+
+    def cancel_all_orders(self) -> Dict[str, Any]:
+        return self._request("DELETE", "/v2/orders/all", body_obj={"cancel_limit_orders": True, "cancel_stop_orders": True})
+
+
+class BybitLiveClient:
+    def __init__(self, api_key: str, api_secret: str, relay_url: str = "", testnet: bool = False) -> None:
+        self.api_key = (api_key or "").strip()
+        self.api_secret = (api_secret or "").strip()
+        self.testnet = testnet
+        clean_relay = (relay_url or get_bybit_relay() or "").strip().rstrip("/")
+        self.relay_base = clean_relay if clean_relay else ("https://" + "api.bybit." + "com")
+        self.recv_window = "5000"
+
+    def _request(self, method: str, path: str, params: Optional[Dict[str, Any]] = None, body_obj: Optional[Dict[str, Any]] = None, timeout: float = 8.0) -> Dict[str, Any]:
+        if not self.api_key or not self.api_secret:
+            raise RuntimeError("Bybit API key/secret not configured")
+        method_u = method.upper()
+        ts = str(int(time.time() * 1000))
+        query_items = dict(params or {})
+        query_str = "&".join(f"{k}={v}" for k, v in query_items.items()) if query_items else ""
+        body_str = json.dumps(body_obj, separators=(",", ":")) if body_obj is not None else ""
+
+        sign_target = query_str if method_u == "GET" else body_str
+        raw_sign = ts + self.api_key + self.recv_window + sign_target
+        signature = hmac.new(self.api_secret.encode("utf-8"), raw_sign.encode("utf-8"), hashlib.sha256).hexdigest()
+
+        headers = {
+            "X-BAPI-API-KEY": self.api_key,
+            "X-BAPI-TIMESTAMP": ts,
+            "X-BAPI-SIGN": signature,
+            "X-BAPI-RECV-WINDOW": self.recv_window,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        if self.testnet:
+            headers["X-Bybit-Testnet"] = "1"
+
+        testnet_host = "https://" + "api-testnet.bybit." + "com"
+        base = testnet_host if (self.testnet and "workers.dev" not in self.relay_base) else self.relay_base
+        url = f"{base}{path}"
+        if query_str:
+            url += f"?{query_str}"
+        resp = requests.request(method_u, url, headers=headers, data=body_str if body_str else None, timeout=timeout)
+        try:
+            data = resp.json()
+        except Exception:
+            resp.raise_for_status()
+            raise RuntimeError(f"Bybit invalid JSON: {resp.text[:200]}")
+        if resp.status_code >= 400 or (isinstance(data, dict) and data.get("retCode", 0) != 0):
+            raise RuntimeError(f"Bybit HTTP {resp.status_code} retCode={data.get('retCode')}: {data.get('retMsg') or resp.text[:180]}")
+        return data
+
+    def get_balances(self) -> List[Dict[str, Any]]:
+        data = self._request("GET", "/v5/account/wallet-balance", params={"accountType": "UNIFIED"})
+        return ((data.get("result") or {}).get("list") or [])
+
+    def place_option_order(self, symbol: str, side: str, qty: float, price: float, time_in_force: str = "IOC") -> Dict[str, Any]:
+        body = {
+            "category": "option",
+            "symbol": symbol,
+            "side": side,
+            "orderType": "Limit",
+            "qty": str(qty),
+            "price": str(round(price, 2)),
+            "timeInForce": time_in_force,
+        }
+        return self._request("POST", "/v5/order/create", body_obj=body)
+
+    def cancel_all_orders(self) -> Dict[str, Any]:
+        return self._request("POST", "/v5/order/cancel-all", body_obj={"category": "option"})
+
+
+class LiveTradingEngine:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.algo_enabled = False
+        self.kill_switch_active = False
+        self.kill_reason = ""
+        self.last_trade_ts = 0.0
+        self.daily_realized_usd = 0.0
+        self.last_balances: Dict[str, Any] = {"delta": [], "bybit": [], "checked_at": None, "error": None}
+        self.config: Dict[str, Any] = {
+            "execution_mode": "DRY_RUN",
+            "testnet": False,
+            "assets": "ALL",
+            "min_return_pct": 50.0,
+            "liquidity_usage_pct": 40.0,
+            "min_qty": 0.01,
+            "max_trade_usd": 50.0,
+            "max_open_trades": 1,
+            "daily_loss_limit_usd": 25.0,
+            "cooldown_sec": 30.0,
+            "delta_rate": 85.0,
+            "shark_rate": 102.0,
+            "fee_per_leg_usd": 1.5,
+        }
+        self.secrets: Dict[str, str] = {
+            "delta_api_key": "",
+            "delta_api_secret": "",
+            "bybit_api_key": "",
+            "bybit_api_secret": "",
+        }
+        self.live_orders: List[Dict[str, Any]] = []
+        self.hedge_alerts: List[Dict[str, Any]] = []
+        self.load_from_disk()
+
+    def load_from_disk(self) -> None:
+        if LIVE_SECRETS_FILE.exists():
+            try:
+                sec = json.loads(LIVE_SECRETS_FILE.read_text(encoding="utf-8"))
+                for k in self.secrets:
+                    if sec.get(k):
+                        self.secrets[k] = str(sec[k]).strip()
+            except Exception:
+                pass
+        if LIVE_LEDGER_FILE.exists():
+            try:
+                data = json.loads(LIVE_LEDGER_FILE.read_text(encoding="utf-8"))
+                with self.lock:
+                    self.algo_enabled = bool(data.get("algo_enabled", False))
+                    self.kill_switch_active = bool(data.get("kill_switch_active", False))
+                    self.kill_reason = str(data.get("kill_reason", ""))
+                    self.daily_realized_usd = float(data.get("daily_realized_usd", 0.0))
+                    if isinstance(data.get("config"), dict):
+                        self.config.update(data["config"])
+                    self.live_orders = list(data.get("live_orders") or [])[:100]
+                    self.hedge_alerts = list(data.get("hedge_alerts") or [])[:50]
+            except Exception:
+                pass
+
+    def save_to_disk(self) -> None:
+        try:
+            data = {
+                "algo_enabled": self.algo_enabled,
+                "kill_switch_active": self.kill_switch_active,
+                "kill_reason": self.kill_reason,
+                "daily_realized_usd": self.daily_realized_usd,
+                "config": self.config,
+                "live_orders": self.live_orders[:100],
+                "hedge_alerts": self.hedge_alerts[:50],
+            }
+            tmp = LIVE_LEDGER_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            tmp.replace(LIVE_LEDGER_FILE)
+        except Exception:
+            pass
+
+    def update_secrets(self, payload: Dict[str, Any]) -> Dict[str, bool]:
+        with self.lock:
+            for k in self.secrets:
+                val = payload.get(k)
+                if val is not None and str(val).strip() != "":
+                    self.secrets[k] = str(val).strip()
+            tmp = LIVE_SECRETS_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.secrets, indent=2), encoding="utf-8")
+            tmp.replace(LIVE_SECRETS_FILE)
+            try:
+                os.chmod(LIVE_SECRETS_FILE, 0o600)
+            except Exception:
+                pass
+            return {k: bool(v) for k, v in self.secrets.items()}
+
+    def update_config(self, updates: Dict[str, Any]) -> Dict[str, Any]:
+        with self.lock:
+            for k in (
+                "execution_mode", "testnet", "assets", "min_return_pct",
+                "liquidity_usage_pct", "min_qty", "max_trade_usd", "max_open_trades",
+                "daily_loss_limit_usd", "cooldown_sec", "delta_rate", "shark_rate", "fee_per_leg_usd",
+            ):
+                if k in updates and updates[k] is not None:
+                    if k == "execution_mode":
+                        mode = str(updates[k]).upper()
+                        self.config[k] = "LIVE" if mode == "LIVE" else "DRY_RUN"
+                    elif k == "testnet":
+                        self.config[k] = bool(updates[k])
+                    elif k == "assets":
+                        self.config[k] = str(updates[k]).upper()
+                    elif k == "max_open_trades":
+                        self.config[k] = max(1, int(updates[k]))
+                    else:
+                        self.config[k] = float(updates[k])
+            if "algo_enabled" in updates:
+                want_on = bool(updates["algo_enabled"])
+                if want_on and self.kill_switch_active:
+                    self.algo_enabled = False
+                else:
+                    self.algo_enabled = want_on
+            self.save_to_disk()
+            return dict(self.config)
+
+    def _clients(self) -> Tuple[DeltaLiveClient, BybitLiveClient]:
+        testnet = bool(self.config.get("testnet", False))
+        d_cli = DeltaLiveClient(self.secrets["delta_api_key"], self.secrets["delta_api_secret"], testnet=testnet)
+        b_cli = BybitLiveClient(self.secrets["bybit_api_key"], self.secrets["bybit_api_secret"], relay_url=get_bybit_relay(), testnet=testnet)
+        return d_cli, b_cli
+
+    def test_connection(self) -> Dict[str, Any]:
+        d_cli, b_cli = self._clients()
+        res: Dict[str, Any] = {
+            "delta_ok": False, "delta_balances": [], "delta_error": None,
+            "bybit_ok": False, "bybit_balances": [], "bybit_error": None,
+            "checked_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        }
+        try:
+            bals = d_cli.get_balances()
+            res["delta_ok"] = True
+            res["delta_balances"] = [
+                {"asset": b.get("asset_symbol"), "available": b.get("available_balance"), "balance": b.get("balance")}
+                for b in bals if safe_float(b.get("balance")) > 0 or b.get("asset_symbol") in ("USD", "USDT", "BTC", "ETH")
+            ][:10]
         except Exception as exc:
-            print(f"[WARN] Background algo tick error: {exc}")
-        BG_STOP_EVENT.wait(timeout=max(2.0, min(60.0, interval)))
+            res["delta_error"] = str(exc)
+
+        try:
+            bbals = b_cli.get_balances()
+            coins = []
+            for acct in bbals:
+                for c in (acct.get("coin") or []):
+                    if safe_float(c.get("walletBalance")) > 0 or c.get("coin") in ("USDT", "USDC", "BTC", "ETH"):
+                        coins.append({"coin": c.get("coin"), "equity": c.get("equity"), "available": c.get("availableToWithdraw")})
+            res["bybit_ok"] = True
+            res["bybit_balances"] = coins[:10]
+        except Exception as exc:
+            res["bybit_error"] = str(exc)
+
+        with self.lock:
+            self.last_balances = res
+        return res
+
+    def trigger_kill_switch(self, reason: str = "MANUAL_KILL_SWITCH") -> Dict[str, Any]:
+        with self.lock:
+            self.algo_enabled = False
+            self.kill_switch_active = True
+            self.kill_reason = reason
+            self.save_to_disk()
+        cancel_notes: List[str] = []
+        d_cli, b_cli = self._clients()
+        if self.secrets["delta_api_key"]:
+            try:
+                d_cli.cancel_all_orders()
+                cancel_notes.append("Delta open orders cancelled")
+            except Exception as exc:
+                cancel_notes.append(f"Delta cancel err: {exc}")
+        if self.secrets["bybit_api_key"]:
+            try:
+                b_cli.cancel_all_orders()
+                cancel_notes.append("Bybit open orders cancelled")
+            except Exception as exc:
+                cancel_notes.append(f"Bybit cancel err: {exc}")
+        return {"ok": True, "reason": reason, "notes": cancel_notes, "state": self.snapshot()}
+
+    def reset_kill_switch(self) -> Dict[str, Any]:
+        with self.lock:
+            self.kill_switch_active = False
+            self.kill_reason = ""
+            self.save_to_disk()
+            return self.snapshot()
+
+    def process_tick(
+        self,
+        delta_map: Dict[Tuple[str, str, str, float], Dict[str, Any]],
+        bybit_map: Dict[Tuple[str, str, str, float], Dict[str, Any]],
+    ) -> None:
+        with self.lock:
+            if not self.algo_enabled or self.kill_switch_active:
+                return
+            if self.daily_realized_usd <= -abs(float(self.config.get("daily_loss_limit_usd", 25.0))):
+                self.algo_enabled = False
+                self.kill_switch_active = True
+                self.kill_reason = "DAILY_LOSS_LIMIT_REACHED"
+                self.save_to_disk()
+                return
+            now = time.time()
+            if (now - self.last_trade_ts) < float(self.config.get("cooldown_sec", 30.0)):
+                return
+            active_count = sum(1 for o in self.live_orders if o.get("status") in ("FILLED_BOTH", "DRY_RUN"))
+            if active_count >= int(self.config.get("max_open_trades", 1)):
+                return
+
+            max_trade_inr = float(self.config.get("max_trade_usd", 50.0)) * float(self.config.get("delta_rate", 85.0))
+            candidates = compute_arbitrage_rows(
+                delta_map=delta_map,
+                bybit_map=bybit_map,
+                asset_filter=str(self.config.get("assets", "ALL")),
+                min_return_pct=float(self.config.get("min_return_pct", 50.0)),
+                option_type="ALL",
+                direction="SELL_COINSWITCH_BUY_DELTA",
+                only_liquid=True,
+                liquidity_usage_pct=float(self.config.get("liquidity_usage_pct", 40.0)),
+                min_qty=float(self.config.get("min_qty", 0.01)),
+                max_trade_inr=max_trade_inr,
+                delta_rate=float(self.config.get("delta_rate", 85.0)),
+                shark_rate=float(self.config.get("shark_rate", 102.0)),
+                fee_per_leg_usd=float(self.config.get("fee_per_leg_usd", 1.5)),
+            )
+            if not candidates:
+                return
+            row = candidates[0]
+            qty = float(row["suggested_qty"])
+            if qty < float(self.config.get("min_qty", 0.01)):
+                return
+            if not row.get("delta_product_id"):
+                return
+
+            mode = str(self.config.get("execution_mode", "DRY_RUN"))
+            delta_lots = int(round(qty * delta_multiplier(row["asset"])))
+            if delta_lots < 1:
+                return
+
+            self.last_trade_ts = now
+            ts_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+            if mode != "LIVE":
+                entry = {
+                    "id": str(uuid.uuid4())[:8],
+                    "time": ts_str,
+                    "mode": "DRY_RUN",
+                    "status": "DRY_RUN",
+                    "asset": row["asset"],
+                    "contract": f"{row['expiry']} ${row['strike']} {row['type']}",
+                    "qty": qty,
+                    "delta_lots": delta_lots,
+                    "buy_price": row["buy_price"],
+                    "sell_price": row["sell_price"],
+                    "return_pct": row["return_pct"],
+                    "note": "Simulated IOC order pair (no real funds moved)",
+                }
+                self.live_orders.insert(0, entry)
+                self.save_to_disk()
+                return
+
+            if not (self.secrets["delta_api_key"] and self.secrets["delta_api_secret"] and self.secrets["bybit_api_key"] and self.secrets["bybit_api_secret"]):
+                self.algo_enabled = False
+                self.kill_switch_active = True
+                self.kill_reason = "MISSING_API_KEYS"
+                self.save_to_disk()
+                return
+
+            d_cli, b_cli = self._clients()
+            try:
+                b_resp = b_cli.place_option_order(
+                    symbol=row["bybit_symbol"],
+                    side="Sell",
+                    qty=qty,
+                    price=float(row["sell_price"]),
+                    time_in_force="IOC",
+                )
+            except Exception as exc:
+                self.live_orders.insert(0, {
+                    "id": str(uuid.uuid4())[:8],
+                    "time": ts_str,
+                    "mode": "LIVE",
+                    "status": "LEG1_BYBIT_ABORTED",
+                    "asset": row["asset"],
+                    "contract": f"{row['expiry']} ${row['strike']} {row['type']}",
+                    "qty": qty,
+                    "delta_lots": delta_lots,
+                    "buy_price": row["buy_price"],
+                    "sell_price": row["sell_price"],
+                    "return_pct": row["return_pct"],
+                    "note": f"Aborted safely on Leg 1 (0 exposure): {exc}",
+                })
+                self.save_to_disk()
+                return
+
+            try:
+                d_resp = d_cli.place_limit_order(
+                    product_id=int(row["delta_product_id"]),
+                    size_contracts=delta_lots,
+                    side="buy",
+                    limit_price=float(row["buy_price"]),
+                    time_in_force="ioc",
+                )
+                self.live_orders.insert(0, {
+                    "id": str(uuid.uuid4())[:8],
+                    "time": ts_str,
+                    "mode": "LIVE",
+                    "status": "FILLED_BOTH",
+                    "asset": row["asset"],
+                    "contract": f"{row['expiry']} ${row['strike']} {row['type']}",
+                    "qty": qty,
+                    "delta_lots": delta_lots,
+                    "buy_price": row["buy_price"],
+                    "sell_price": row["sell_price"],
+                    "return_pct": row["return_pct"],
+                    "note": f"Bybit ID={(b_resp.get('result') or {}).get('orderId')} | Delta ID={(d_resp.get('result') or {}).get('id')}",
+                })
+                self.save_to_disk()
+            except Exception as exc:
+                alert = {
+                    "time": ts_str,
+                    "asset": row["asset"],
+                    "contract": f"{row['expiry']} ${row['strike']} {row['type']}",
+                    "qty": qty,
+                    "error": f"LEG 1 (Bybit Sell) placed, LEG 2 (Delta Buy) FAILED: {exc}",
+                }
+                self.hedge_alerts.insert(0, alert)
+                self.live_orders.insert(0, {
+                    "id": str(uuid.uuid4())[:8],
+                    "time": ts_str,
+                    "mode": "LIVE",
+                    "status": "HEDGE_ALERT",
+                    "asset": row["asset"],
+                    "contract": f"{row['expiry']} ${row['strike']} {row['type']}",
+                    "qty": qty,
+                    "delta_lots": delta_lots,
+                    "buy_price": row["buy_price"],
+                    "sell_price": row["sell_price"],
+                    "return_pct": row["return_pct"],
+                    "note": alert["error"],
+                })
+                self.algo_enabled = False
+                self.kill_switch_active = True
+                self.kill_reason = "HEDGE_ALERT_LEG2_FAILED"
+                self.save_to_disk()
+                tg_tok = str(PAPER_ENGINE.config.get("tg_bot_token", ""))
+                tg_cid = str(PAPER_ENGINE.config.get("tg_chat_id", ""))
+                if tg_tok and tg_cid:
+                    send_telegram_alert(tg_tok, tg_cid, f"HEDGE ALERT: {alert['contract']} qty={qty} - {alert['error']}")
+
+    def snapshot(self) -> Dict[str, Any]:
+        with self.lock:
+            return {
+                "algo_enabled": self.algo_enabled,
+                "kill_switch_active": self.kill_switch_active,
+                "kill_reason": self.kill_reason,
+                "daily_realized_usd": round(self.daily_realized_usd, 2),
+                "secrets_configured": {k: bool(v) for k, v in self.secrets.items()},
+                "config": dict(self.config),
+                "last_balances": self.last_balances,
+                "live_orders": self.live_orders[:50],
+                "hedge_alerts": self.hedge_alerts[:20],
+            }
 
 
-@asynccontextmanager
-async def lifespan(_app: FastAPI):
-    t = threading.Thread(target=_background_algo_loop, daemon=True)
-    t.start()
-    yield
-    BG_STOP_EVENT.set()
-
-
-app = FastAPI(title="Gold Detector v6 — 24/7 Scanner & Paper Algo", lifespan=lifespan)
+LIVE_ENGINE = LiveTradingEngine()
 
 
 def _run_market_fetch(asset_upper: str, min_return: float, option_type: str, direction: str, only_liquid: bool) -> Dict[str, Any]:
@@ -922,6 +1361,8 @@ def _run_market_fetch(asset_upper: str, min_return: float, option_type: str, dir
             errors.append(f"Bybit API error: {exc}")
 
     PAPER_ENGINE.process_tick(delta_map, bybit_map)
+    PAPER_ENGINE.save_to_disk()
+    LIVE_ENGINE.process_tick(delta_map, bybit_map)
     snap = PAPER_ENGINE.snapshot()
     cfg = snap["config"]
     max_trade_inr = snap["equity_inr"] * (float(cfg["max_alloc_pct"]) / 100.0)
@@ -999,23 +1440,55 @@ def reset_paper_account(payload: Dict[str, Any] = Body(default={})) -> JSONRespo
     return JSONResponse({"ok": True, "paper": PAPER_ENGINE.snapshot()})
 
 
+@app.post("/api/bybit_relay")
+def update_bybit_relay(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+    url = set_bybit_relay(str(payload.get("url") or ""))
+    with _BYBIT_CACHE_LOCK:
+        _BYBIT_COIN_CACHE.clear()
+    PAPER_ENGINE.save_to_disk()
+    return JSONResponse({"ok": bool(url), "relay_url": url})
+
+
 @app.post("/api/paper/test_telegram")
-def test_telegram_route(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
-    ok, msg = send_telegram_alert(
-        str(payload.get("tg_bot_token") or ""),
-        str(payload.get("tg_chat_id") or ""),
-        "✅ <b>Gold Detector v6</b>: 24/7 Paper Algo Telegram alerts are connected!",
-    )
+def test_telegram_ep(payload: Dict[str, Any] = Body(default={})) -> JSONResponse:
+    tok = str(payload.get("tg_bot_token") or PAPER_ENGINE.config.get("tg_bot_token") or "")
+    cid = str(payload.get("tg_chat_id") or PAPER_ENGINE.config.get("tg_chat_id") or "")
+    ok, msg = send_telegram_alert(tok, cid, "Gold Detector v6: Telegram alerts connected!")
     return JSONResponse({"ok": ok, "message": msg})
 
 
-@app.post("/api/relay")
-def save_relay_route(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
-    relay = str(payload.get("relay_url") or "").strip()
-    PAPER_ENGINE.update_config({"bybit_relay_url": relay})
-    with BYBIT_CACHE_LOCK:
-        BYBIT_COIN_CACHE.clear()
-    return JSONResponse({"ok": True, "relay_url": relay})
+@app.get("/api/live/state")
+def get_live_state() -> JSONResponse:
+    return JSONResponse({"ok": True, "live": LIVE_ENGINE.snapshot(), "relay_url": get_bybit_relay()})
+
+
+@app.post("/api/live/secrets")
+def save_live_secrets(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+    configured = LIVE_ENGINE.update_secrets(payload)
+    return JSONResponse({"ok": True, "secrets_configured": configured, "live": LIVE_ENGINE.snapshot()})
+
+
+@app.post("/api/live/test_connection")
+def test_live_connection() -> JSONResponse:
+    res = LIVE_ENGINE.test_connection()
+    return JSONResponse({"ok": res["delta_ok"] and res["bybit_ok"], "result": res, "live": LIVE_ENGINE.snapshot()})
+
+
+@app.post("/api/live/config")
+def update_live_config(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+    cfg = LIVE_ENGINE.update_config(payload)
+    return JSONResponse({"ok": True, "config": cfg, "live": LIVE_ENGINE.snapshot()})
+
+
+@app.post("/api/live/kill_switch")
+def trigger_live_kill(payload: Dict[str, Any] = Body(default={})) -> JSONResponse:
+    reason = str(payload.get("reason") or "MANUAL_KILL_SWITCH")
+    return JSONResponse(LIVE_ENGINE.trigger_kill_switch(reason=reason))
+
+
+@app.post("/api/live/reset_kill")
+def reset_live_kill() -> JSONResponse:
+    return JSONResponse({"ok": True, "live": LIVE_ENGINE.reset_kill_switch()})
 
 
 @app.get("/api/paper/export")
@@ -1102,6 +1575,7 @@ SCANNER_HTML = f"""<!DOCTYPE html>
         <div class="nav">
           <a href="/" class="active">1. Live Scanner</a>
           <a href="/paper">2. Paper Trading Algo</a>
+          <a href="/live">3. Live Algo (Real Money)</a>
         </div>
       </div>
       <div class="status">
@@ -1112,13 +1586,6 @@ SCANNER_HTML = f"""<!DOCTYPE html>
     </header>
 
     <div id="errorBanner" class="error-banner"></div>
-    <div id="relayBox" style="display:none; background:rgba(59,130,246,0.12); border:1px solid #3b82f6; color:#bfdbfe; padding:12px; border-radius:8px; margin-bottom:12px; font-size:13px;">
-      <strong>Bybit 403 Fix — Paste Your Cloudflare Worker Relay URL:</strong>
-      <div style="display:flex; gap:8px; margin-top:8px; flex-wrap:wrap;">
-        <input id="relayUrlInput" type="text" placeholder="https://your-worker.workers.dev/" style="flex:1; min-width:240px;" />
-        <button id="saveRelayBtn" class="primary" type="button">Save & Retry</button>
-      </div>
-    </div>
     <div id="toastBanner" class="toast"></div>
 
     <div class="grid">
@@ -1316,13 +1783,8 @@ SCANNER_HTML = f"""<!DOCTYPE html>
         if (data.errors && data.errors.length > 0) {{
           errBanner.style.display = "block";
           errBanner.textContent = data.errors.join(" | ");
-          const joined = data.errors.join(" ");
-          if (joined.includes("403") || joined.includes("451")) {{
-            document.getElementById("relayBox").style.display = "block";
-          }}
         }} else {{
           errBanner.style.display = "none";
-          document.getElementById("relayBox").style.display = "none";
         }}
 
         document.getElementById("metaStats").textContent =
@@ -1409,16 +1871,6 @@ SCANNER_HTML = f"""<!DOCTYPE html>
     }});
 
     updateCalc();
-    document.getElementById("saveRelayBtn").addEventListener("click", async () => {{
-      const relay_url = document.getElementById("relayUrlInput").value.trim();
-      if (!relay_url) return;
-      await fetch("/api/relay", {{
-        method: "POST",
-        headers: {{"Content-Type": "application/json"}},
-        body: JSON.stringify({{relay_url}})
-      }});
-      fetchScan();
-    }});
     fetchScan();
     timer = setInterval(fetchScan, 1000);
   </script>
@@ -1449,11 +1901,11 @@ PAPER_HTML = f"""<!DOCTYPE html>
         <div class="nav">
           <a href="/">1. Live Scanner</a>
           <a href="/paper" class="active">2. Paper Trading Algo</a>
+          <a href="/live">3. Live Algo (Real Money)</a>
         </div>
       </div>
       <div class="status">
-        <span><span class="dot"></span> 24/7 Server Loop: <strong id="bgLoopStatus" style="color:var(--green);">ACTIVE</strong></span>
-        <span id="ledgerBadge">Ledger: Ready</span>
+        <span><span class="dot"></span> Live Algo Tick (1s)</span>
         <span id="lastUpdate">—</span>
       </div>
     </header>
@@ -1511,10 +1963,6 @@ PAPER_HTML = f"""<!DOCTYPE html>
         <div class="field"><label>Delta (₹/USD)</label><input id="algoDeltaRate" type="number" value="85" step="0.5" style="width:80px;" /></div>
         <div class="field"><label>Shark/CS (₹)</label><input id="algoSharkRate" type="number" value="102" step="0.5" style="width:80px;" /></div>
         <div class="field"><label>Fee ($/leg)</label><input id="algoFee" type="number" value="1.5" step="0.5" min="0" style="width:80px;" /></div>
-        <div class="field"><label>24/7 Scan (sec)</label><input id="algoInterval" type="number" value="5" step="1" min="2" max="60" style="width:95px;" /></div>
-        <div class="field"><label>Telegram Bot Token (Optional)</label><input id="algoTgToken" type="password" placeholder="123456:ABC..." style="width:170px;" /></div>
-        <div class="field"><label>Telegram Chat ID</label><input id="algoTgChat" type="text" placeholder="e.g. 987654321" style="width:125px;" /></div>
-        <div class="field"><label>&nbsp;</label><button id="testTgBtn" type="button">Test Telegram</button></div>
       </div>
     </div>
 
@@ -1562,22 +2010,6 @@ PAPER_HTML = f"""<!DOCTYPE html>
       const btn = document.getElementById("toggleAlgoBtn");
       btn.textContent = algoEnabled ? "Start Paper Algo: ON" : "Start Paper Algo: OFF";
       btn.className = algoEnabled ? "toggle-on" : "";
-      document.getElementById("ledgerBadge").textContent = p.ledger_saved ? "Ledger: Saved on Disk" : "Ledger: Memory";
-      if (p.config && !window._cfgInitialized) {{
-        window._cfgInitialized = true;
-        document.getElementById("algoAssets").value = p.config.assets || "ALL";
-        document.getElementById("algoMinReturn").value = p.config.min_return_pct ?? 50;
-        document.getElementById("algoLiqPct").value = p.config.liquidity_usage_pct ?? 50;
-        document.getElementById("algoMaxAlloc").value = p.config.max_alloc_pct ?? 20;
-        document.getElementById("algoMaxTrades").value = p.config.max_open_trades ?? 3;
-        document.getElementById("algoMinQty").value = p.config.min_qty ?? 0.01;
-        document.getElementById("algoDeltaRate").value = p.config.delta_rate ?? 85;
-        document.getElementById("algoSharkRate").value = p.config.shark_rate ?? 102;
-        document.getElementById("algoFee").value = p.config.fee_per_leg_usd ?? 1.5;
-        document.getElementById("algoInterval").value = p.config.scan_interval_sec ?? 5;
-        document.getElementById("algoTgToken").value = p.config.tg_bot_token || "";
-        document.getElementById("algoTgChat").value = p.config.tg_chat_id || "";
-      }}
 
       document.getElementById("kpiEquityInr").textContent = "₹" + Math.round(p.equity_inr).toLocaleString();
       document.getElementById("kpiEquityUsd").textContent = "~$" + Number(p.equity_usd).toFixed(2);
@@ -1674,9 +2106,6 @@ PAPER_HTML = f"""<!DOCTYPE html>
         delta_rate: parseFloat(document.getElementById("algoDeltaRate").value) || 85,
         shark_rate: parseFloat(document.getElementById("algoSharkRate").value) || 102,
         fee_per_leg_usd: parseFloat(document.getElementById("algoFee").value) || 1.5,
-        scan_interval_sec: parseFloat(document.getElementById("algoInterval").value) || 5,
-        tg_bot_token: document.getElementById("algoTgToken").value.trim(),
-        tg_chat_id: document.getElementById("algoTgChat").value.trim(),
       }};
       const res = await fetch("/api/paper/config", {{
         method: "POST",
@@ -1687,18 +2116,6 @@ PAPER_HTML = f"""<!DOCTYPE html>
       renderPaper(data.paper);
     }}
 
-    document.getElementById("testTgBtn").addEventListener("click", async () => {{
-      const res = await fetch("/api/paper/test_telegram", {{
-        method: "POST",
-        headers: {{"Content-Type": "application/json"}},
-        body: JSON.stringify({{
-          tg_bot_token: document.getElementById("algoTgToken").value.trim(),
-          tg_chat_id: document.getElementById("algoTgChat").value.trim(),
-        }})
-      }});
-      const data = await res.json();
-      alert(data.ok ? "Telegram test sent!" : ("Telegram error: " + data.message));
-    }});
     document.getElementById("toggleAlgoBtn").addEventListener("click", () => pushAlgoConfig(!algoEnabled));
     document.getElementById("saveAlgoBtn").addEventListener("click", () => pushAlgoConfig(algoEnabled));
     document.getElementById("exportCsvBtn").addEventListener("click", () => {{ window.location.href = "/api/paper/export"; }});
@@ -1721,11 +2138,271 @@ def index() -> HTMLResponse:
     return HTMLResponse(SCANNER_HTML)
 
 
+LIVE_HTML = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gold Detector v6 — Live Real-Money Algo</title>
+  <style>{SHARED_CSS}
+    .warn-box {{ background: rgba(245, 158, 11, 0.12); border: 1px solid var(--gold); color: #fde68a; padding: 10px 12px; border-radius: 8px; margin-bottom: 12px; font-size: 13px; }}
+    .kill-box {{ background: rgba(239, 68, 68, 0.18); border: 1px solid var(--red); color: #fecaca; padding: 10px 12px; border-radius: 8px; margin-bottom: 12px; font-size: 13px; display: none; }}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div style="display:flex; align-items:center; gap:18px; flex-wrap:wrap;">
+        <h1>Gold Detector v6</h1>
+        <div class="nav">
+          <a href="/">1. Live Scanner</a>
+          <a href="/paper">2. Paper Trading Algo</a>
+          <a href="/live" class="active">3. Live Algo (Real Money)</a>
+        </div>
+      </div>
+      <div class="status">
+        <button id="killSwitchBtn" class="danger" style="font-weight:700;">EMERGENCY KILL SWITCH</button>
+      </div>
+    </header>
+
+    <div id="killBanner" class="kill-box"></div>
+    <div id="toastBanner" class="toast"></div>
+    <div class="warn-box">
+      <strong>Safety First:</strong> Execution defaults to <strong>DRY_RUN (Simulation)</strong>. API keys are saved <em>only</em> to <code>live_secrets.json</code> on your Oracle server (never in GitHub). Test your keys and run Dry-Run first before switching to <strong>LIVE</strong>.
+    </div>
+
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+        <h3 style="margin:0; font-size:15px;">1. Exchange API Keys (Saved Locally on Server)</h3>
+        <div style="display:flex; gap:8px;">
+          <button id="saveSecretsBtn" class="primary">Save API Keys</button>
+          <button id="testConnBtn">Test Connection & Balances</button>
+        </div>
+      </div>
+      <div class="controls" style="margin-bottom:8px;">
+        <div class="field"><label>Delta API Key <span id="stDeltaKey" style="color:var(--muted);"></span></label><input id="deltaKey" type="password" placeholder="Paste Delta API Key" style="width:210px;" /></div>
+        <div class="field"><label>Delta API Secret <span id="stDeltaSec" style="color:var(--muted);"></span></label><input id="deltaSec" type="password" placeholder="Paste Delta Secret" style="width:210px;" /></div>
+        <div class="field"><label>Bybit API Key <span id="stBybitKey" style="color:var(--muted);"></span></label><input id="bybitKey" type="password" placeholder="Paste Bybit API Key" style="width:210px;" /></div>
+        <div class="field"><label>Bybit API Secret <span id="stBybitSec" style="color:var(--muted);"></span></label><input id="bybitSec" type="password" placeholder="Paste Bybit Secret" style="width:210px;" /></div>
+      </div>
+      <div id="balanceBox" style="font-size:12.5px; color:var(--muted);">Balances not checked yet. Click "Test Connection & Balances".</div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+        <h3 style="margin:0; font-size:15px;">2. Live Algo Controls & Risk Limits</h3>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button id="toggleLiveBtn">Live Algo: OFF</button>
+          <button id="saveLiveCfgBtn" class="primary">Apply Risk Settings</button>
+          <button id="resetKillBtn" style="display:none;">Clear Kill Switch</button>
+        </div>
+      </div>
+      <div class="controls" style="margin-bottom:0;">
+        <div class="field"><label>Execution Mode</label>
+          <select id="liveMode">
+            <option value="DRY_RUN">DRY_RUN (Safe Simulation)</option>
+            <option value="LIVE">LIVE (Real Money Orders)</option>
+          </select>
+        </div>
+        <div class="field"><label>Environment</label>
+          <select id="liveTestnet">
+            <option value="false">Mainnet (Real)</option>
+            <option value="true">Testnet (Sandbox)</option>
+          </select>
+        </div>
+        <div class="field"><label>Assets</label>
+          <select id="liveAssets">
+            <option value="ALL">All (BTC + ETH + Gold)</option>
+            <option value="BTC">BTC Only</option>
+            <option value="ETH">ETH Only</option>
+            <option value="XAUT">Gold (XAUT) Only</option>
+          </select>
+        </div>
+        <div class="field"><label>Min Return (%)</label><input id="liveMinRet" type="number" value="50" step="5" style="width:85px;" /></div>
+        <div class="field"><label>Max Trade ($ USD)</label><input id="liveMaxUsd" type="number" value="50" step="10" min="5" style="width:95px;" /></div>
+        <div class="field"><label>Max Open Trades</label><input id="liveMaxTrades" type="number" value="1" min="1" max="10" style="width:85px;" /></div>
+        <div class="field"><label>Daily Loss Limit ($)</label><input id="liveLossLim" type="number" value="25" min="5" style="width:95px;" /></div>
+        <div class="field"><label>Cooldown (sec)</label><input id="liveCooldown" type="number" value="30" min="5" style="width:85px;" /></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top:0; font-size:15px;">3. Live Execution Log & Hedge Alerts</h3>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Time (UTC)</th><th>Mode</th><th>Status</th><th>Asset</th><th>Contract</th><th>Qty (D Lots)</th><th>Buy / Sell ($)</th><th>Ret %</th><th>Details</th>
+            </tr>
+          </thead>
+          <tbody id="liveOrdersBody"><tr><td colspan="9" style="color:var(--muted); text-align:center;">No live or dry-run orders yet.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let liveEnabled = false;
+    function showToast(msg) {{
+      const t = document.getElementById("toastBanner");
+      t.style.display = "block";
+      t.textContent = msg;
+      setTimeout(() => {{ t.style.display = "none"; }}, 4000);
+    }}
+    function renderLive(s) {{
+      if (!s) return;
+      liveEnabled = !!s.algo_enabled;
+      const btn = document.getElementById("toggleLiveBtn");
+      btn.textContent = liveEnabled ? "Live Algo: ON" : "Live Algo: OFF";
+      btn.className = liveEnabled ? "toggle-on" : "";
+
+      const kb = document.getElementById("killBanner");
+      const rk = document.getElementById("resetKillBtn");
+      if (s.kill_switch_active) {{
+        kb.style.display = "block";
+        kb.innerHTML = "<strong>KILL SWITCH ACTIVE:</strong> " + (s.kill_reason || "Halted") + " — All automated orders blocked until cleared.";
+        rk.style.display = "inline-block";
+      }} else {{
+        kb.style.display = "none";
+        rk.style.display = "none";
+      }}
+
+      const sc = s.secrets_configured || {{}};
+      document.getElementById("stDeltaKey").textContent = sc.delta_api_key ? "(Saved)" : "(Not set)";
+      document.getElementById("stDeltaSec").textContent = sc.delta_api_secret ? "(Saved)" : "(Not set)";
+      document.getElementById("stBybitKey").textContent = sc.bybit_api_key ? "(Saved)" : "(Not set)";
+      document.getElementById("stBybitSec").textContent = sc.bybit_api_secret ? "(Saved)" : "(Not set)";
+
+      const cfg = s.config || {{}};
+      document.getElementById("liveMode").value = cfg.execution_mode || "DRY_RUN";
+      document.getElementById("liveTestnet").value = cfg.testnet ? "true" : "false";
+      document.getElementById("liveAssets").value = cfg.assets || "ALL";
+      document.getElementById("liveMinRet").value = cfg.min_return_pct ?? 50;
+      document.getElementById("liveMaxUsd").value = cfg.max_trade_usd ?? 50;
+      document.getElementById("liveMaxTrades").value = cfg.max_open_trades ?? 1;
+      document.getElementById("liveLossLim").value = cfg.daily_loss_limit_usd ?? 25;
+      document.getElementById("liveCooldown").value = cfg.cooldown_sec ?? 30;
+
+      const body = document.getElementById("liveOrdersBody");
+      if (!s.live_orders || s.live_orders.length === 0) {{
+        body.innerHTML = '<tr><td colspan="9" style="color:var(--muted); text-align:center;">No live or dry-run orders yet.</td></tr>';
+      }} else {{
+        body.innerHTML = s.live_orders.map(o => `
+          <tr>
+            <td>${{o.time}}</td>
+            <td>${{o.mode}}</td>
+            <td style="font-weight:700; color:${{o.status === 'HEDGE_ALERT' ? 'var(--red)' : (o.status === 'FILLED_BOTH' ? 'var(--green)' : 'var(--gold)')}};">${{o.status}}</td>
+            <td>${{o.asset}}</td>
+            <td>${{o.contract}}</td>
+            <td>${{o.qty}} (${{o.delta_lots}})</td>
+            <td>$${{o.buy_price}} / $${{o.sell_price}}</td>
+            <td>${{o.return_pct}}%</td>
+            <td style="font-size:11.5px; color:var(--muted);">${{o.note || ''}}</td>
+          </tr>
+        `).join("");
+      }}
+    }}
+
+    async function fetchLiveState() {{
+      const res = await fetch("/api/live/state");
+      const data = await res.json();
+      renderLive(data.live);
+    }}
+
+    document.getElementById("saveSecretsBtn").addEventListener("click", async () => {{
+      const payload = {{
+        delta_api_key: document.getElementById("deltaKey").value,
+        delta_api_secret: document.getElementById("deltaSec").value,
+        bybit_api_key: document.getElementById("bybitKey").value,
+        bybit_api_secret: document.getElementById("bybitSec").value,
+      }};
+      const res = await fetch("/api/live/secrets", {{method: "POST", headers: {{"Content-Type": "application/json"}}, body: JSON.stringify(payload)}});
+      const data = await res.json();
+      document.getElementById("deltaKey").value = "";
+      document.getElementById("deltaSec").value = "";
+      document.getElementById("bybitKey").value = "";
+      document.getElementById("bybitSec").value = "";
+      renderLive(data.live);
+      showToast("API keys saved securely to live_secrets.json on your server.");
+    }});
+
+    document.getElementById("testConnBtn").addEventListener("click", async () => {{
+      document.getElementById("balanceBox").textContent = "Testing Delta & Bybit connections...";
+      const res = await fetch("/api/live/test_connection", {{method: "POST"}});
+      const data = await res.json();
+      const r = data.result || {{}};
+      const dTxt = r.delta_ok ? ("Delta OK: " + JSON.stringify(r.delta_balances)) : ("Delta Error: " + r.delta_error);
+      const bTxt = r.bybit_ok ? ("Bybit OK: " + JSON.stringify(r.bybit_balances)) : ("Bybit Error: " + r.bybit_error);
+      document.getElementById("balanceBox").innerHTML = dTxt + "<br>" + bTxt;
+    }});
+
+    async function pushLiveCfg(toggleVal) {{
+      const payload = {{
+        algo_enabled: toggleVal !== undefined ? toggleVal : liveEnabled,
+        execution_mode: document.getElementById("liveMode").value,
+        testnet: document.getElementById("liveTestnet").value === "true",
+        assets: document.getElementById("liveAssets").value,
+        min_return_pct: parseFloat(document.getElementById("liveMinRet").value) || 50,
+        max_trade_usd: parseFloat(document.getElementById("liveMaxUsd").value) || 50,
+        max_open_trades: parseInt(document.getElementById("liveMaxTrades").value) || 1,
+        daily_loss_limit_usd: parseFloat(document.getElementById("liveLossLim").value) || 25,
+        cooldown_sec: parseFloat(document.getElementById("liveCooldown").value) || 30,
+      }};
+      const res = await fetch("/api/live/config", {{method: "POST", headers: {{"Content-Type": "application/json"}}, body: JSON.stringify(payload)}});
+      const data = await res.json();
+      renderLive(data.live);
+      showToast("Live risk settings updated.");
+    }}
+
+    document.getElementById("toggleLiveBtn").addEventListener("click", () => pushLiveCfg(!liveEnabled));
+    document.getElementById("saveLiveCfgBtn").addEventListener("click", () => pushLiveCfg(liveEnabled));
+    document.getElementById("killSwitchBtn").addEventListener("click", async () => {{
+      const res = await fetch("/api/live/kill_switch", {{method: "POST", headers: {{"Content-Type": "application/json"}}, body: JSON.stringify({{reason: "MANUAL_KILL_SWITCH"}})}});
+      const data = await res.json();
+      renderLive(data.state);
+      showToast("KILL SWITCH TRIGGERED: " + (data.notes || []).join(" | "));
+    }});
+    document.getElementById("resetKillBtn").addEventListener("click", async () => {{
+      const res = await fetch("/api/live/reset_kill", {{method: "POST"}});
+      const data = await res.json();
+      renderLive(data.live);
+    }});
+
+    fetchLiveState();
+    setInterval(fetchLiveState, 3000);
+  </script>
+</body>
+</html>
+"""
+
+
+def _background_algo_loop() -> None:
+    while True:
+        try:
+            if PAPER_ENGINE.algo_enabled or PAPER_ENGINE.open_positions or (LIVE_ENGINE.algo_enabled and not LIVE_ENGINE.kill_switch_active):
+                _run_market_fetch("ALL", 50.0, "ALL", "SELL_COINSWITCH_BUY_DELTA", True)
+        except Exception:
+            pass
+        interval = max(2.0, min(60.0, float(PAPER_ENGINE.config.get("scan_interval_sec", 5.0))))
+        time.sleep(interval)
+
+
+@app.on_event("startup")
+def _start_bg_thread() -> None:
+    t = threading.Thread(target=_background_algo_loop, daemon=True)
+    t.start()
+
+
 @app.get("/paper", response_class=HTMLResponse)
 def paper_page() -> HTMLResponse:
     return HTMLResponse(PAPER_HTML)
 
 
+@app.get("/live", response_class=HTMLResponse)
+def live_page() -> HTMLResponse:
+    return HTMLResponse(LIVE_HTML)
+
+
 if __name__ == "__main__":
-    print("Starting Gold Detector v6 (Scanner: http://localhost:8000 | Paper Algo: http://localhost:8000/paper) ...")
+    print("Starting Gold Detector v6 (Scanner: / | Paper: /paper | Live: /live) ...")
     uvicorn.run(app, host="0.0.0.0", port=8000)
