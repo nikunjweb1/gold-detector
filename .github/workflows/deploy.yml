@@ -34,7 +34,7 @@ jobs:
             sudo systemctl restart scanner
             echo "=== WAITING FOR SERVER ==="
             for i in $(seq 1 10); do
-              if curl -fsI http://localhost:8000 >/dev/null; then
+              if curl -fs http://localhost:8000 >/dev/null; then
                 echo "Server is UP!"
                 sudo systemctl status scanner --no-pager || true
                 exit 0
