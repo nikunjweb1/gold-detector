@@ -32,7 +32,15 @@ jobs:
             sudo systemctl daemon-reload
             sudo systemctl enable scanner
             sudo systemctl restart scanner
-            sleep 4
+            echo "=== WAITING FOR SERVER ==="
+            for i in $(seq 1 10); do
+              if curl -fsI http://localhost:8000 >/dev/null; then
+                echo "Server is UP!"
+                sudo systemctl status scanner --no-pager || true
+                exit 0
+              fi
+              sleep 2
+            done
             sudo systemctl status scanner --no-pager || true
-            echo "=== LOCAL TEST ==="
-            curl -I http://localhost:8000 || (sudo journalctl -u scanner -n 30 --no-pager && exit 1)
+            sudo journalctl -u scanner -n 30 --no-pager
+            exit 1
