@@ -9,7 +9,7 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - name: Deploy and Start Server
+      - name: Deploy Modular Gold Detector v7
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: 129.203.83.110
@@ -20,18 +20,32 @@ jobs:
             pip3 install fastapi uvicorn requests --break-system-packages
             sudo iptables -I INPUT 1 -p tcp --dport 8000 -j ACCEPT
             if command -v ufw >/dev/null 2>&1; then sudo ufw allow 8000/tcp || true; fi
+
+            # Preserve all saved ledgers & configs in ~/data outside the code repo
+            mkdir -p ~/data
+            for f in paper_ledger.json funding_ledger.json roi_stats.json live_vault.json runtime_config.json; do
+              if [ -f ~/"$f" ] && [ ! -f ~/data/"$f" ]; then
+                cp ~/"$f" ~/data/"$f"
+              fi
+            done
+
             rm -rf ~/gold-detector
             git clone https://github.com/nikunjweb1/gold-detector.git ~/gold-detector
-            cp ~/gold-detector/btc_gold_detector-v6.py ~/btc_gold_detector-v6.py
-            echo "=== CHECKING URL IN FILE ==="
-            grep -n "BYBIT_TICKERS_URL" ~/btc_gold_detector-v6.py || true
+
+            # Run self-tests BEFORE restarting live server
+            GD_DATA_DIR=/tmp/gd_ci_test python3 ~/gold-detector/tests/test_suite.py
+            rm -rf /tmp/gd_ci_test
+
             sudo systemctl stop scanner || true
             sudo fuser -k 8000/tcp || true
             sleep 2
-            printf "[Unit]\nDescription=Gold Detector v6 Scanner\nAfter=network.target\n\n[Service]\nUser=ubuntu\nWorkingDirectory=/home/ubuntu\nExecStart=/usr/bin/python3 /home/ubuntu/btc_gold_detector-v6.py\nRestart=always\nRestartSec=3\n\n[Install]\nWantedBy=multi-user.target\n" | sudo tee /etc/systemd/system/scanner.service > /dev/null
+
+            printf "[Unit]\nDescription=Gold Detector v7 Modular Scanner\nAfter=network.target\n\n[Service]\nUser=ubuntu\nWorkingDirectory=/home/ubuntu/gold-detector\nEnvironment=GD_DATA_DIR=/home/ubuntu/data\nExecStart=/usr/bin/python3 /home/ubuntu/gold-detector/main.py\nRestart=always\nRestartSec=3\n\n[Install]\nWantedBy=multi-user.target\n" | sudo tee /etc/systemd/system/scanner.service > /dev/null
+
             sudo systemctl daemon-reload
             sudo systemctl enable scanner
             sudo systemctl restart scanner
+
             echo "=== WAITING FOR SERVER ==="
             for i in $(seq 1 10); do
               if curl -fs http://localhost:8000 >/dev/null; then
