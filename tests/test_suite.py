@@ -1,0 +1,108 @@
+"""
+Automated self-test suite for Gold Detector v7 (runs offline, no external network calls).
+Verifies:
+1. All 4 HTML pages (/, /paper, /funding, /live) return HTTP 200
+2. Options scanner math, ROI session anti-flicker cooldown, and ₹1Cr Paper Engine + Add Money
+3. Funding scanner 1h/4h/8h normalization, 1000x prefix scaling, and ₹10L Paper Engine + 4 strategy toggles
+4. Live Vault PIN protection, key masking, and Emergency Kill Switch
+"""
+
+import os
+import sys
+import tempfile
+
+# Ensure isolated temp data dir for tests
+os.environ["GD_DATA_DIR"] = tempfile.mkdtemp(prefix="gd_test_")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from fastapi.testclient import TestClient
+
+from funding.paper_engine import FUNDING_PAPER_ENGINE
+from funding.scanner import compute_funding_rows, normalize_base_symbol
+from live_vault import LIVE_VAULT
+from main import app
+from options.paper_engine import PAPER_ENGINE
+from options.scanner import ROISessionTracker, compute_arbitrage_rows, compute_trade_breakdown
+
+
+def run_tests() -> None:
+    client = TestClient(app)
+
+    # 1. HTML pages
+    for route in ("/", "/paper", "/funding", "/live"):
+        resp = client.get(route)
+        assert resp.status_code == 200, f"Route {route} failed: {resp.status_code}"
+        assert "<!DOCTYPE html>" in resp.text
+
+    # 2. Options math & ROI anti-flicker session tracker
+    bd = compute_trade_breakdown(qty=1.0, buy_price_usd=100.0, sell_price_usd=160.0, delta_rate=85.0, shark_rate=102.0, fee_per_leg_usd=1.5)
+    assert bd["net_profit_usd"] == 57.0
+    assert bd["net_profit_inr"] > 0
+
+    delta_map = {
+        ("BTC", "C", "2026-12-30", 90000.0): {"symbol": "C-BTC-90000-301226", "bid": 95.0, "ask": 100.0, "bid_size": 500.0, "ask_size": 500.0, "mark": 98.0, "spot": 90000.0}
+    }
+    bybit_map = {
+        ("BTC", "C", "2026-12-30", 90000.0): {"symbol": "BTC-30DEC26-90000-C", "bid": 160.0, "ask": 170.0, "bid_size": 1.0, "ask_size": 1.0, "mark": 162.0, "spot": 90000.0}
+    }
+    opt_rows = compute_arbitrage_rows(delta_map, bybit_map, min_return_pct=50.0)
+    assert len(opt_rows) == 1
+    assert opt_rows[0]["return_pct"] == 60.0
+
+    tracker = ROISessionTracker(cooldown_sec=300)
+    tracker.record_scan(opt_rows)
+    tracker.record_scan(opt_rows)  # Immediate repeat must NOT create a duplicate session
+    snap = tracker.snapshot()
+    assert snap["unique_contracts"] == 1, f"Expected 1 session, got {snap['unique_contracts']}"
+
+    # 3. Options Paper Engine (₹1Cr + Add Money + MARK/WORST_CASE)
+    PAPER_ENGINE.reset(10000000.0)
+    p_snap = PAPER_ENGINE.snapshot()
+    assert p_snap["starting_capital_inr"] == 10000000.0
+    assert p_snap["delta_cash_inr"] == 2500000.0
+    assert p_snap["shark_cash_inr"] == 7500000.0
+    PAPER_ENGINE.add_funds(1000000.0, target="SPLIT")
+    assert PAPER_ENGINE.snapshot()["starting_capital_inr"] == 11000000.0
+
+    # 4. Funding normalization (1h vs 8h, 1000x prefix)
+    assert normalize_base_symbol("1000PEPE") == ("PEPE", 1000.0)
+    assert normalize_base_symbol("kSHIB") == ("SHIB", 1000.0)
+    d_perps = {
+        "PEPE": {"symbol": "1000PEPEUSD", "base": "PEPE", "mult": 1000.0, "bid": 0.00001, "ask": 0.0000101, "mark": 0.00001, "funding_pct": -0.02, "interval_hr": 1, "next_sec": 120, "vol_24h": 5000000.0},
+    }
+    b_perps = {
+        "PEPE": {"symbol": "1000PEPEUSDT", "base": "PEPE", "mult": 1000.0, "bid": 0.0000102, "ask": 0.0000103, "mark": 0.0000102, "funding_pct": 0.04, "interval_hr": 8, "next_sec": 120, "vol_24h": 8000000.0},
+    }
+    f_rows = compute_funding_rows(d_perps, b_perps)
+    assert len(f_rows) == 1
+    # Delta -0.02%/1h => -0.16%/8h; Bybit +0.04%/8h => net 8h spread = 0.20%
+    assert abs(f_rows[0]["net_8h"] - 0.20) < 1e-4
+
+    # 5. Funding Paper Engine (₹10L + Add Money + Strategy Toggles + Manual Trade)
+    FUNDING_PAPER_ENGINE.reset(1000000.0)
+    assert FUNDING_PAPER_ENGINE.snapshot()["starting_capital_inr"] == 1000000.0
+    FUNDING_PAPER_ENGINE.add_funds(500000.0, target="SPLIT")
+    assert FUNDING_PAPER_ENGINE.snapshot()["starting_capital_inr"] == 1500000.0
+    FUNDING_PAPER_ENGINE.update_config({"strategies": {"SNIPER": {"enabled": False}}})
+    assert FUNDING_PAPER_ENGINE.snapshot()["strategies"]["SNIPER"]["enabled"] is False
+    opened = FUNDING_PAPER_ENGINE.open_manual(f_rows[0], strategy_key="LONG_TERM_CARRY", leverage=3.0, alloc_pct=10.0)
+    assert opened is not None
+    assert opened["strategy_name"] == "Long-Term Carry"
+
+    # 6. Live Vault PIN & Kill Switch
+    r_bad = client.post("/api/live/toggle", json={"pin": "0000", "options_live_enabled": True})
+    assert r_bad.status_code == 403
+    r_ok = client.post("/api/live/keys", json={"pin": "1234", "delta_api_key": "dkey_123456", "bybit_api_key": "bkey_123456"})
+    assert r_ok.status_code == 200
+    assert "dke" in r_ok.json()["vault"]["delta_key_masked"]
+    r_kill = client.post("/api/live/kill")
+    assert r_kill.status_code == 200
+    assert r_kill.json()["vault"]["options_live_enabled"] is False
+
+    print("ALL MODULAR V7 TESTS PASSED!")
+
+
+if __name__ == "__main__":
+    run_tests()

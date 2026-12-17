@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gold Detector v7 — Live Options Arbitrage Scanner</title>
+  <style>
+    :root {
+      --bg: #0b0f17; --card: #131a26; --border: #243044; --text: #e6edf3;
+      --muted: #8b9bb4; --green: #10b981; --red: #ef4444; --blue: #3b82f6; --gold: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+    .nav { display: flex; gap: 10px; padding: 12px 20px; background: #0f1520; border-bottom: 1px solid var(--border); flex-wrap: wrap; align-items: center; }
+    .nav a { color: var(--muted); text-decoration: none; padding: 8px 14px; border-radius: 8px; font-weight: 600; font-size: 14px; }
+    .nav a.active { background: var(--blue); color: #fff; }
+    .nav a:hover:not(.active) { background: #1c2536; color: var(--text); }
+    .container { max-width: 1440px; margin: 0 auto; padding: 18px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+    .stat-label { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .stat-val { font-size: 20px; font-weight: 700; }
+    .controls { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    input, select { background: #0c121c; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+    button { background: var(--blue); color: #fff; border: none; border-radius: 8px; padding: 9px 14px; font-weight: 600; cursor: pointer; font-size: 13px; }
+    button.green { background: var(--green); }
+    button.gold { background: var(--gold); color: #000; }
+    button.secondary { background: #243044; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 9px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; }
+    .pos { color: var(--green); font-weight: 700; }
+    .neg { color: var(--red); font-weight: 700; }
+    .badge { padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; background: #1e293b; }
+    .bars-24 { display: flex; align-items: flex-end; gap: 4px; height: 95px; padding-top: 16px; }
+    .bar-col { flex: 1; display: flex; flex-direction: column; align-items: center; height: 100%; justify-content: flex-end; }
+    .bar-fill { width: 100%; min-height: 3px; border-radius: 4px 4px 0 0; transition: height 0.2s; }
+    .bar-lbl { font-size: 10px; color: var(--muted); margin-top: 4px; }
+    .warn { background: #3b1d1d; border: 1px solid #ef4444; color: #fecaca; padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-size: 13px; display: none; }
+    .toast { background: #0f2e22; border: 1px solid var(--green); color: #a7f3d0; padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; display: none; }
+  </style>
+</head>
+<body>
+  <div class="nav">
+    <a href="/" class="active">1. Live Scanner</a>
+    <a href="/paper">2. Paper Trading Algo</a>
+    <a href="/funding">3. Funding Arbitrage</a>
+    <a href="/live">4. Live Algo Trading</a>
+    <span style="margin-left:auto; font-size:12px; color:var(--muted);" id="lastUpdate">Connecting...</span>
+  </div>
+
+  <div class="container">
+    <div id="warnBox" class="warn"></div>
+    <div id="toastBox" class="toast"></div>
+
+    <div class="card">
+      <div class="controls" style="justify-content:space-between;">
+        <div class="controls">
+          <div>
+            <label>Asset</label>
+            <select id="assetFilter">
+              <option value="ALL">ALL (BTC, ETH, XAUT)</option>
+              <option value="BTC">BTC</option>
+              <option value="ETH">ETH</option>
+              <option value="XAUT">XAUT (Gold)</option>
+            </select>
+          </div>
+          <div>
+            <label>Type</label>
+            <select id="typeFilter">
+              <option value="ALL">CALL & PUT</option>
+              <option value="CALL">CALL</option>
+              <option value="PUT">PUT</option>
+            </select>
+          </div>
+          <div>
+            <label>Direction</label>
+            <select id="dirFilter">
+              <option value="SELL_COINSWITCH_BUY_DELTA">Buy Delta / Sell Bybit-CS</option>
+              <option value="SELL_DELTA_BUY_COINSWITCH">Buy Bybit-CS / Sell Delta</option>
+            </select>
+          </div>
+          <div>
+            <label>Min Return %</label>
+            <input type="number" id="minReturn" value="0" step="5" style="width:90px;" />
+          </div>
+          <div>
+            <label>Liquid Only</label>
+            <select id="onlyLiquid">
+              <option value="true">Yes</option>
+              <option value="false">No</option>
+            </select>
+          </div>
+          <button onclick="fetchScan()">Refresh Now</button>
+        </div>
+
+        <div class="controls">
+          <div>
+            <label>Bybit Worker / Proxy URL (optional — blank = direct fallback)</label>
+            <input type="text" id="workerUrl" placeholder="https://your-worker.workers.dev" style="width:270px;" />
+          </div>
+          <button class="secondary" onclick="saveWorkerUrl()">Save Proxy</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid" style="margin-bottom:16px;">
+      <div class="card"><div class="stat-label">Delta Contracts</div><div class="stat-val" id="statDelta">0</div></div>
+      <div class="card"><div class="stat-label">Bybit Contracts</div><div class="stat-val" id="statBybit">0</div></div>
+      <div class="card"><div class="stat-label">Matched Opportunities</div><div class="stat-val pos" id="statMatched">0</div></div>
+      <div class="card"><div class="stat-label">Best Trading Hour (IST)</div><div class="stat-val" style="color:var(--gold);" id="statBestHour">—</div></div>
+      <div class="card"><div class="stat-label">Unique 50%+ Contracts Today</div><div class="stat-val" id="statUnique">0</div></div>
+      <div class="card"><div class="stat-label">Avg Window Duration</div><div class="stat-val" id="statAvgDur">0s</div></div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+        <h3 style="margin:0; font-size:15px;">24-Hour ROI Activity (IST) — Anti-Flicker Session View</h3>
+        <div style="font-size:12px; color:var(--muted);" id="tierSummary"></div>
+      </div>
+      <div class="bars-24" id="bars24"></div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin:0 0 10px 0; font-size:16px;">Live Options Arbitrage Opportunities</h3>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Asset</th><th>Contract</th><th>Buy Ex</th><th>Sell Ex</th>
+              <th>Buy ($)</th><th>Sell ($)</th><th>Spread ($)</th><th>Return %</th>
+              <th>Liquidity</th><th>Suggested Qty</th><th>Action</th>
+            </tr>
+          </thead>
+          <tbody id="scanBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin:0 0 10px 0; font-size:15px;">Grouped Opportunity Sessions (5-Min Cooldown — Zero Repeats)</h3>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr><th>Contract</th><th>Window (IST)</th><th>Duration</th><th>Peak ROI</th><th>Worst ROI</th><th>Peak Tier</th></tr>
+          </thead>
+          <tbody id="sessionsBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let latestRows = [];
+
+    async function loadProxy() {
+      try {
+        const res = await fetch("/api/config/proxy");
+        const data = await res.json();
+        document.getElementById("workerUrl").value = data.bybit_worker_url || "";
+      } catch (e) {}
+    }
+
+    async function saveWorkerUrl() {
+      const url = document.getElementById("workerUrl").value.trim();
+      const res = await fetch("/api/config/proxy", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({bybit_worker_url: url})
+      });
+      const data = await res.json();
+      showToast("Saved Bybit Proxy URL: " + (data.bybit_worker_url || "(Direct Fallback Mode)"));
+      fetchScan();
+    }
+
+    function showToast(html) {
+      const t = document.getElementById("toastBox");
+      t.innerHTML = html;
+      t.style.display = "block";
+      setTimeout(() => { t.style.display = "none"; }, 5000);
+    }
+
+    async function sendToPaper(idx) {
+      const r = latestRows[idx];
+      if (!r) return;
+      const res = await fetch("/api/paper/manual", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({row: r})
+      });
+      const data = await res.json();
+      if (data.opened) {
+        showToast(`Opened paper trade for <strong>${r.asset} ${r.expiry} $${r.strike} ${r.type}</strong> (Qty: ${data.position.qty}). <a href="/paper" style="color:#fff; text-decoration:underline; margin-left:8px;">Open Paper Trading Page →</a>`);
+      } else {
+        showToast("Could not open trade (check available virtual cash on /paper).");
+      }
+    }
+
+    function renderBars24(hours) {
+      const maxC = Math.max(1, ...hours.map(h => h.count || 0));
+      document.getElementById("bars24").innerHTML = hours.map(h => {
+        const pct = Math.max(4, Math.round(((h.count || 0) / maxC) * 100));
+        let col = "#334155";
+        if (h.max_tier >= 200) col = "var(--gold)";
+        else if (h.max_tier >= 100) col = "var(--green)";
+        else if (h.max_tier >= 50) col = "var(--blue)";
+        return `<div class="bar-col" title="${h.hour}: ${h.count} unique (Max ${h.max_tier}%+)">
+          <div class="bar-fill" style="height:${h.count ? pct : 4}%; background:${col};"></div>
+          <div class="bar-lbl">${h.hour.slice(0,2)}</div>
+        </div>`;
+      }).join("");
+    }
+
+    async function fetchScan() {
+      const asset = document.getElementById("assetFilter").value;
+      const otype = document.getElementById("typeFilter").value;
+      const dir = document.getElementById("dirFilter").value;
+      const minRet = document.getElementById("minReturn").value || 0;
+      const liq = document.getElementById("onlyLiquid").value;
+      const url = `/api/scan?asset=${asset}&option_type=${otype}&direction=${dir}&min_return=${minRet}&only_liquid=${liq}`;
+      try {
+        const res = await fetch(url);
+        const data = await res.json();
+        document.getElementById("lastUpdate").textContent = "Updated: " + data.timestamp;
+        document.getElementById("statDelta").textContent = data.delta_contracts;
+        document.getElementById("statBybit").textContent = data.bybit_contracts;
+        document.getElementById("statMatched").textContent = data.matched_count;
+
+        const wBox = document.getElementById("warnBox");
+        if (data.warnings && data.warnings.length) {
+          wBox.textContent = data.warnings.join(" | ");
+          wBox.style.display = "block";
+        } else {
+          wBox.style.display = "none";
+        }
+
+        const rs = data.roi_stats || {};
+        document.getElementById("statBestHour").textContent = rs.best_hour || "—";
+        document.getElementById("statUnique").textContent = rs.unique_contracts || 0;
+        document.getElementById("statAvgDur").textContent = (rs.avg_duration_sec || 0) + "s";
+        if (rs.tier_counts) {
+          document.getElementById("tierSummary").textContent = Object.entries(rs.tier_counts).map(([k, v]) => `${k}: ${v}`).join(" | ");
+        }
+        if (rs.hours_24) renderBars24(rs.hours_24);
+
+        const sBody = document.getElementById("sessionsBody");
+        const sess = rs.sessions || [];
+        sBody.innerHTML = sess.length ? sess.map(s => `
+          <tr>
+            <td><strong>${s.contract}</strong></td>
+            <td>${s.start_time} → ${s.end_time}</td>
+            <td>${s.duration_sec}s</td>
+            <td class="pos">${s.peak_roi}%</td>
+            <td>${s.worst_roi}%</td>
+            <td><span class="badge">${s.peak_tier}</span></td>
+          </tr>`).join("") : `<tr><td colspan="6" style="text-align:center; color:var(--muted);">No 50%+ sessions recorded today yet.</td></tr>`;
+
+        latestRows = data.rows || [];
+        const tbody = document.getElementById("scanBody");
+        if (!latestRows.length) {
+          tbody.innerHTML = `<tr><td colspan="11" style="text-align:center; color:var(--muted);">No opportunities matching Min Return ≥ ${minRet}%.</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = latestRows.slice(0, 100).map((r, idx) => `
+          <tr>
+            <td><strong>${r.asset}</strong></td>
+            <td>${r.expiry} $${r.strike} <span class="badge">${r.type}</span></td>
+            <td>${r.buy_exchange}</td>
+            <td>${r.sell_exchange}</td>
+            <td>$${r.buy_price}</td>
+            <td>$${r.sell_price}</td>
+            <td class="${r.spread_usd >= 0 ? 'pos' : 'neg'}">$${r.spread_usd}</td>
+            <td class="${r.return_pct >= 0 ? 'pos' : 'neg'}">${r.return_pct}%</td>
+            <td><span class="badge">${r.liquidity_tier} (${r.bottleneck_units})</span></td>
+            <td>${r.suggested_qty}</td>
+            <td><button class="green" onclick="sendToPaper(${idx})">Paper Trade</button></td>
+          </tr>`).join("");
+      } catch (e) {
+        document.getElementById("lastUpdate").textContent = "Scan error: " + e;
+      }
+    }
+
+    loadProxy();
+    fetchScan();
+    setInterval(fetchScan, 3000);
+  </script>
+</body>
+</html>

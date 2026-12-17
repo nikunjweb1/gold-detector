@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gold Detector v7 — Options Paper Trading Algo</title>
+  <style>
+    :root {
+      --bg: #0b0f17; --card: #131a26; --border: #243044; --text: #e6edf3;
+      --muted: #8b9bb4; --green: #10b981; --red: #ef4444; --blue: #3b82f6; --gold: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+    .nav { display: flex; gap: 10px; padding: 12px 20px; background: #0f1520; border-bottom: 1px solid var(--border); flex-wrap: wrap; align-items: center; }
+    .nav a { color: var(--muted); text-decoration: none; padding: 8px 14px; border-radius: 8px; font-weight: 600; font-size: 14px; }
+    .nav a.active { background: var(--blue); color: #fff; }
+    .container { max-width: 1440px; margin: 0 auto; padding: 18px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; }
+    .stat-label { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .stat-val { font-size: 19px; font-weight: 700; }
+    .controls { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    input, select { background: #0c121c; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+    button { background: var(--blue); color: #fff; border: none; border-radius: 8px; padding: 9px 14px; font-weight: 600; cursor: pointer; font-size: 13px; }
+    button.green { background: var(--green); }
+    button.red { background: var(--red); }
+    button.secondary { background: #243044; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 9px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; }
+    .pos { color: var(--green); font-weight: 700; }
+    .neg { color: var(--red); font-weight: 700; }
+    .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,0.75); display: none; align-items: center; justify-content: center; z-index: 50; }
+    .modal { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px; width: min(760px, 95vw); }
+    canvas { width: 100%; height: 240px; background: #0c121c; border-radius: 8px; border: 1px solid var(--border); cursor: crosshair; }
+  </style>
+</head>
+<body>
+  <div class="nav">
+    <a href="/">1. Live Scanner</a>
+    <a href="/paper" class="active">2. Paper Trading Algo</a>
+    <a href="/funding">3. Funding Arbitrage</a>
+    <a href="/live">4. Live Algo Trading</a>
+    <span style="margin-left:auto; font-size:12px; color:var(--muted);" id="lastUpdate">Syncing...</span>
+  </div>
+
+  <div class="container">
+    <div class="grid" style="margin-bottom:16px;">
+      <div class="card"><div class="stat-label">Total Equity (INR)</div><div class="stat-val" id="totEquity">₹0</div></div>
+      <div class="card"><div class="stat-label">Delta Free Cash (25%)</div><div class="stat-val" id="deltaCash">₹0</div></div>
+      <div class="card"><div class="stat-label">Shark/Bybit Free Cash (75%)</div><div class="stat-val" id="sharkCash">₹0</div></div>
+      <div class="card"><div class="stat-label">Unrealized MTM</div><div class="stat-val" id="unrlPnl">₹0</div></div>
+      <div class="card"><div class="stat-label">Realized P&L</div><div class="stat-val" id="realPnl">₹0</div></div>
+      <div class="card"><div class="stat-label">Total ROI %</div><div class="stat-val" id="totRoi">0%</div></div>
+    </div>
+
+    <div class="card">
+      <div class="controls" style="justify-content:space-between;">
+        <div class="controls">
+          <button id="toggleAlgoBtn" class="green">Start Paper Algo</button>
+          <div>
+            <label>Assets</label>
+            <select id="algoAssets">
+              <option value="ALL">ALL</option><option value="BTC">BTC</option><option value="ETH">ETH</option><option value="XAUT">XAUT</option>
+            </select>
+          </div>
+          <div><label>Min Return %</label><input type="number" id="algoMinReturn" value="50" style="width:80px;" /></div>
+          <div><label>Liq Usage %</label><input type="number" id="algoLiqPct" value="50" style="width:80px;" /></div>
+          <div><label>Max Alloc %</label><input type="number" id="algoMaxAlloc" value="20" style="width:80px;" /></div>
+          <div><label>Max Open</label><input type="number" id="algoMaxTrades" value="5" style="width:70px;" /></div>
+          <div><label>Min Qty</label><input type="number" id="algoMinQty" value="0.01" step="0.01" style="width:75px;" /></div>
+          <div><label>Delta ₹/$</label><input type="number" id="algoDeltaRate" value="85" style="width:75px;" /></div>
+          <div><label>Shark ₹/$</label><input type="number" id="algoSharkRate" value="102" style="width:75px;" /></div>
+          <div><label>Fee/Leg $</label><input type="number" id="algoFee" value="1.5" step="0.1" style="width:75px;" /></div>
+          <div>
+            <label>MTM Mode</label>
+            <select id="algoMtmMode">
+              <option value="MARK">MARK Price</option>
+              <option value="WORST_CASE">WORST_CASE (Bid/Ask)</option>
+            </select>
+          </div>
+          <button id="saveAlgoBtn" class="secondary">Save Config</button>
+        </div>
+
+        <div class="controls">
+          <button id="exportCsvBtn" class="secondary">Export CSV</button>
+          <button id="resetPaperBtn" class="red">Reset ₹1Cr</button>
+        </div>
+      </div>
+
+      <div class="controls" style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border);">
+        <span style="font-size:13px; font-weight:600; color:var(--gold);">+ Add Virtual Money:</span>
+        <button class="secondary" onclick="addFunds(100000, 'SPLIT')">+₹1L Split</button>
+        <button class="secondary" onclick="addFunds(500000, 'SPLIT')">+₹5L Split</button>
+        <button class="secondary" onclick="addFunds(2500000, 'SPLIT')">+₹25L Split</button>
+        <input type="number" id="customFundAmt" placeholder="Custom INR" style="width:130px;" />
+        <select id="customFundTarget">
+          <option value="SPLIT">25/75 Split</option>
+          <option value="DELTA">Delta Only</option>
+          <option value="SHARK">Shark/Bybit Only</option>
+        </select>
+        <button class="green" onclick="addCustomFunds()">Add Money</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin:0 0 10px 0; font-size:15px;">Portfolio Equity Curve (5-Min Intervals — Hover/Click for Details)</h3>
+      <canvas id="eqCanvas" width="900" height="220"></canvas>
+      <div id="eqReadout" style="font-size:12px; color:var(--muted); margin-top:6px;">Hover or click chart to inspect timestamp & equity.</div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin:0 0 10px 0; font-size:15px;">Open Paper Positions</h3>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Contract</th><th>Qty</th><th>Entry Buy / Sell</th><th>Current D / B</th>
+              <th>Expected P&L</th><th>Live MTM (INR)</th><th>Mode</th><th>Opened</th><th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="openBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin:0 0 10px 0; font-size:15px;">Closed Paper Trades</h3>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Contract</th><th>Qty</th><th>Entry Buy / Sell</th><th>Exit D / B</th>
+              <th>Realized P&L (INR)</th><th>Reason</th><th>Opened</th><th>Closed</th><th>Graph</th>
+            </tr>
+          </thead>
+          <tbody id="closedBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div id="graphModal" class="modal-bg" onclick="if(event.target===this) closeModal()">
+    <div class="modal">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <h3 style="margin:0;" id="modalTitle">Trade 5-Min P&L Graph</h3>
+        <button class="secondary" onclick="closeModal()">Close</button>
+      </div>
+      <canvas id="tradeCanvas" width="700" height="240"></canvas>
+      <div id="tradeReadout" style="font-size:12px; color:var(--muted); margin-top:8px;">Hover or click chart to inspect values.</div>
+    </div>
+  </div>
+
+  <script>
+    let algoEnabled = false;
+    let latestPaper = null;
+    const fmt = v => "₹" + Number(v || 0).toLocaleString("en-IN", {maximumFractionDigits: 2});
+
+    function drawLineChart(canvasId, readoutId, pts, valKey, labelFn) {
+      const canvas = document.getElementById(canvasId);
+      const ctx = canvas.getContext("2d");
+      const W = canvas.width, H = canvas.height;
+      ctx.clearRect(0, 0, W, H);
+      if (!pts || pts.length < 1) {
+        ctx.fillStyle = "#8b9bb4";
+        ctx.font = "13px sans-serif";
+        ctx.fillText("Waiting for 5-minute data points...", 20, H / 2);
+        return;
+      }
+      const vals = pts.map(p => Number(p[valKey] || 0));
+      let minV = Math.min(...vals), maxV = Math.max(...vals);
+      if (minV === maxV) { minV -= 100; maxV += 100; }
+      const pad = 34;
+      const toX = i => pad + (pts.length === 1 ? (W - 2 * pad) / 2 : (i / (pts.length - 1)) * (W - 2 * pad));
+      const toY = v => H - pad - ((v - minV) / (maxV - minV)) * (H - 2 * pad);
+
+      ctx.strokeStyle = "#1e293b"; ctx.lineWidth = 1;
+      for (let g = 0; g <= 4; g++) {
+        const y = pad + (g / 4) * (H - 2 * pad);
+        ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(W - pad, y); ctx.stroke();
+      }
+      ctx.strokeStyle = "#10b981"; ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      pts.forEach((p, i) => {
+        const x = toX(i), y = toY(vals[i]);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+
+      pts.forEach((p, i) => {
+        ctx.fillStyle = "#3b82f6";
+        ctx.beginPath(); ctx.arc(toX(i), toY(vals[i]), 3, 0, Math.PI * 2); ctx.fill();
+      });
+
+      canvas.onmousemove = (ev) => {
+        const rect = canvas.getBoundingClientRect();
+        const mx = (ev.clientX - rect.left) * (W / rect.width);
+        let best = 0, bestDist = 1e9;
+        pts.forEach((_, i) => {
+          const d = Math.abs(toX(i) - mx);
+          if (d < bestDist) { bestDist = d; best = i; }
+        });
+        document.getElementById(readoutId).textContent = labelFn(pts[best]);
+      };
+    }
+
+    function openTradeGraph(id, isClosed) {
+      const list = isClosed ? (latestPaper.closed_trades || []) : (latestPaper.open_positions || []);
+      const tr = list.find(x => x.id === id);
+      if (!tr) return;
+      document.getElementById("modalTitle").textContent = `${tr.asset} ${tr.expiry} $${tr.strike} ${tr.type} — 5-Min MTM`;
+      document.getElementById("graphModal").style.display = "flex";
+      drawLineChart("tradeCanvas", "tradeReadout", tr.history || [], "mtm_inr", p => `Time: ${p.ts} IST | MTM: ${fmt(p.mtm_inr)} ($${p.mtm_usd}) | Delta: $${p.d_price} | Bybit: $${p.b_price}`);
+    }
+
+    function closeModal() { document.getElementById("graphModal").style.display = "none"; }
+
+    function renderPaper(p) {
+      if (!p) return;
+      latestPaper = p;
+      algoEnabled = !!p.algo_enabled;
+      document.getElementById("lastUpdate").textContent = "Updated: " + p.timestamp;
+      document.getElementById("totEquity").textContent = fmt(p.total_equity_inr);
+      document.getElementById("deltaCash").textContent = fmt(p.delta_cash_inr);
+      document.getElementById("sharkCash").textContent = fmt(p.shark_cash_inr);
+      const uEl = document.getElementById("unrlPnl");
+      uEl.textContent = fmt(p.unrealized_pnl_inr);
+      uEl.className = "stat-val " + (p.unrealized_pnl_inr >= 0 ? "pos" : "neg");
+      const rEl = document.getElementById("realPnl");
+      rEl.textContent = fmt(p.realized_pnl_inr);
+      rEl.className = "stat-val " + (p.realized_pnl_inr >= 0 ? "pos" : "neg");
+      const roiEl = document.getElementById("totRoi");
+      roiEl.textContent = p.total_roi_pct + "%";
+      roiEl.className = "stat-val " + (p.total_roi_pct >= 0 ? "pos" : "neg");
+
+      const btn = document.getElementById("toggleAlgoBtn");
+      btn.textContent = algoEnabled ? "Stop Paper Algo (ON)" : "Start Paper Algo (OFF)";
+      btn.className = algoEnabled ? "red" : "green";
+
+      if (p.config) {
+        document.getElementById("algoAssets").value = p.config.assets || "ALL";
+        document.getElementById("algoMinReturn").value = p.config.min_return_pct ?? 50;
+        document.getElementById("algoLiqPct").value = p.config.liquidity_usage_pct ?? 50;
+        document.getElementById("algoMaxAlloc").value = p.config.max_alloc_pct ?? 20;
+        document.getElementById("algoMaxTrades").value = p.config.max_open_trades ?? 5;
+        document.getElementById("algoMinQty").value = p.config.min_qty ?? 0.01;
+        document.getElementById("algoDeltaRate").value = p.config.delta_rate ?? 85;
+        document.getElementById("algoSharkRate").value = p.config.shark_rate ?? 102;
+        document.getElementById("algoFee").value = p.config.fee_per_leg_usd ?? 1.5;
+        document.getElementById("algoMtmMode").value = p.config.mtm_mode || "MARK";
+      }
+
+      drawLineChart("eqCanvas", "eqReadout", p.equity_history || [], "equity_inr", pt => `Time: ${pt.ts} IST | Total Equity: ${fmt(pt.equity_inr)} | Unrealized MTM: ${fmt(pt.unrealized_inr)}`);
+
+      const openBody = document.getElementById("openBody");
+      if (!p.open_positions || !p.open_positions.length) {
+        openBody.innerHTML = '<tr><td colspan="9" style="color:var(--muted); text-align:center;">No open paper positions. Turn on Paper Algo or send a trade from the Live Scanner page.</td></tr>';
+      } else {
+        openBody.innerHTML = p.open_positions.map(pos => `
+          <tr>
+            <td><strong>${pos.asset} ${pos.expiry} $${pos.strike} ${pos.type}</strong></td>
+            <td>${pos.qty}</td>
+            <td>$${pos.entry_buy_usd} / $${pos.entry_sell_usd}</td>
+            <td>$${pos.cur_d_price} / $${pos.cur_b_price}</td>
+            <td>${fmt(pos.expected_profit_inr)}</td>
+            <td class="${pos.mtm_inr >= 0 ? 'pos' : 'neg'}">${fmt(pos.mtm_inr)}</td>
+            <td>${pos.source_mode}</td>
+            <td>${pos.opened_at}</td>
+            <td>
+              <button class="secondary" onclick="openTradeGraph('${pos.id}', false)">📈 Graph</button>
+              <button class="red" onclick="closePaper('${pos.id}')">Close</button>
+            </td>
+          </tr>`).join("");
+      }
+
+      const closedBody = document.getElementById("closedBody");
+      if (!p.closed_trades || !p.closed_trades.length) {
+        closedBody.innerHTML = '<tr><td colspan="9" style="color:var(--muted); text-align:center;">No closed paper trades yet.</td></tr>';
+      } else {
+        closedBody.innerHTML = p.closed_trades.map(t => `
+          <tr>
+            <td><strong>${t.asset} ${t.expiry} $${t.strike} ${t.type}</strong></td>
+            <td>${t.qty}</td>
+            <td>$${t.entry_buy_usd} / $${t.entry_sell_usd}</td>
+            <td>$${t.exit_d_usd} / $${t.exit_b_usd}</td>
+            <td class="${t.realized_inr >= 0 ? 'pos' : 'neg'}">${fmt(t.realized_inr)}</td>
+            <td>${t.close_reason}</td>
+            <td>${t.opened_at}</td>
+            <td>${t.closed_at}</td>
+            <td><button class="secondary" onclick="openTradeGraph('${t.id}', true)">📈 Graph</button></td>
+          </tr>`).join("");
+      }
+    }
+
+    async function tickPaper() {
+      try {
+        const res = await fetch("/api/paper/tick");
+        const data = await res.json();
+        renderPaper(data.paper || data);
+      } catch (e) {}
+    }
+
+    async function closePaper(id) {
+      const res = await fetch("/api/paper/close/" + encodeURIComponent(id), {method: "POST"});
+      const data = await res.json();
+      renderPaper(data.paper);
+    }
+
+    async function addFunds(amount, target) {
+      const res = await fetch("/api/paper/add-funds", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({amount_inr: amount, target})
+      });
+      const data = await res.json();
+      renderPaper(data.paper);
+    }
+
+    function addCustomFunds() {
+      const amt = parseFloat(document.getElementById("customFundAmt").value);
+      const tgt = document.getElementById("customFundTarget").value;
+      if (amt > 0) addFunds(amt, tgt);
+    }
+
+    async function pushAlgoConfig(toggleState) {
+      const payload = {
+        algo_enabled: toggleState !== undefined ? toggleState : algoEnabled,
+        assets: document.getElementById("algoAssets").value,
+        min_return_pct: parseFloat(document.getElementById("algoMinReturn").value) || 50,
+        liquidity_usage_pct: parseFloat(document.getElementById("algoLiqPct").value) || 50,
+        max_alloc_pct: parseFloat(document.getElementById("algoMaxAlloc").value) || 20,
+        max_open_trades: parseInt(document.getElementById("algoMaxTrades").value) || 5,
+        min_qty: parseFloat(document.getElementById("algoMinQty").value) || 0.01,
+        delta_rate: parseFloat(document.getElementById("algoDeltaRate").value) || 85,
+        shark_rate: parseFloat(document.getElementById("algoSharkRate").value) || 102,
+        fee_per_leg_usd: parseFloat(document.getElementById("algoFee").value) || 1.5,
+        mtm_mode: document.getElementById("algoMtmMode").value || "MARK",
+      };
+      const res = await fetch("/api/paper/config", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      renderPaper(data.paper);
+    }
+
+    document.getElementById("toggleAlgoBtn").addEventListener("click", () => pushAlgoConfig(!algoEnabled));
+    document.getElementById("saveAlgoBtn").addEventListener("click", () => pushAlgoConfig(algoEnabled));
+    document.getElementById("exportCsvBtn").addEventListener("click", () => { window.location.href = "/api/paper/export"; });
+    document.getElementById("resetPaperBtn").addEventListener("click", async () => {
+      if (!confirm("Reset Options Paper Account back to ₹1,00,00,000?")) return;
+      const res = await fetch("/api/paper/reset", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({starting_capital_inr: 10000000})});
+      const data = await res.json();
+      renderPaper(data.paper);
+    });
+
+    tickPaper();
+    setInterval(tickPaper, 2000);
+  </script>
+</body>
+</html>

@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gold Detector v7 — Live Algo Trading Vault</title>
+  <style>
+    :root {
+      --bg: #0b0f17; --card: #131a26; --border: #243044; --text: #e6edf3;
+      --muted: #8b9bb4; --green: #10b981; --red: #ef4444; --blue: #3b82f6; --gold: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+    .nav { display: flex; gap: 10px; padding: 12px 20px; background: #0f1520; border-bottom: 1px solid var(--border); flex-wrap: wrap; align-items: center; }
+    .nav a { color: var(--muted); text-decoration: none; padding: 8px 14px; border-radius: 8px; font-weight: 600; font-size: 14px; }
+    .nav a.active { background: var(--blue); color: #fff; }
+    .container { max-width: 1100px; margin: 0 auto; padding: 18px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px; margin-bottom: 16px; }
+    .controls { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    input { background: #0c121c; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 13px; width: 240px; }
+    button { background: var(--blue); color: #fff; border: none; border-radius: 8px; padding: 9px 14px; font-weight: 600; cursor: pointer; font-size: 13px; }
+    button.green { background: var(--green); }
+    button.red { background: var(--red); }
+    button.secondary { background: #243044; }
+    .msg { padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; display: none; font-size: 13px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 8px; border-bottom: 1px solid var(--border); text-align: left; }
+    th { color: var(--muted); font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="nav">
+    <a href="/">1. Live Scanner</a>
+    <a href="/paper">2. Paper Trading Algo</a>
+    <a href="/funding">3. Funding Arbitrage</a>
+    <a href="/live" class="active">4. Live Algo Trading</a>
+    <span style="margin-left:auto; font-size:12px; color:var(--muted);" id="lastUpdate">Vault Ready</span>
+  </div>
+
+  <div class="container">
+    <div id="msgBox" class="msg"></div>
+
+    <div class="card" style="border-color:#ef4444;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+        <div>
+          <h2 style="margin:0 0 4px 0; font-size:18px;">PIN-Protected Live Execution Vault</h2>
+          <div style="font-size:13px; color:var(--muted);">Default PIN: <strong>1234</strong> — Save your Delta & Bybit API keys, set safety caps, or hit Kill Switch anytime.</div>
+        </div>
+        <button class="red" style="font-size:15px; padding:12px 18px;" onclick="killSwitch()">🛑 EMERGENCY KILL SWITCH</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin:0 0 12px 0;">1. Live Algo Toggles</h3>
+      <div class="controls">
+        <div>
+          <label>Vault PIN</label>
+          <input type="password" id="vaultPin" placeholder="Enter PIN (default 1234)" style="width:160px;" />
+        </div>
+        <button id="optLiveBtn" class="green" onclick="toggleLive('options')">Options Live: OFF</button>
+        <button id="fundLiveBtn" class="green" onclick="toggleLive('funding')">Funding Live: OFF</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin:0 0 12px 0;">2. Exchange API Keys & Safety Caps</h3>
+      <div class="controls" style="margin-bottom:12px;">
+        <div><label>Delta API Key (<span id="dMask">not set</span>)</label><input type="password" id="dKey" placeholder="New Delta API Key" /></div>
+        <div><label>Delta API Secret</label><input type="password" id="dSec" placeholder="New Delta API Secret" /></div>
+        <div><label>Bybit API Key (<span id="bMask">not set</span>)</label><input type="password" id="bKey" placeholder="New Bybit API Key" /></div>
+        <div><label>Bybit API Secret</label><input type="password" id="bSec" placeholder="New Bybit API Secret" /></div>
+      </div>
+      <div class="controls">
+        <div><label>Max Trade (INR)</label><input type="number" id="maxTrade" value="25000" style="width:140px;" /></div>
+        <div><label>Max Daily Loss (INR)</label><input type="number" id="maxLoss" value="10000" style="width:140px;" /></div>
+        <div><label>Change PIN (optional)</label><input type="password" id="newPin" placeholder="New 4+ digit PIN" style="width:150px;" /></div>
+        <button onclick="saveKeys()">Save Keys & Caps</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin:0 0 10px 0;">3. Vault Audit Log</h3>
+      <table>
+        <thead><tr><th>Timestamp (IST)</th><th>Event</th><th>Details</th></tr></thead>
+        <tbody id="auditBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    let vaultState = null;
+
+    function showMsg(txt, ok) {
+      const m = document.getElementById("msgBox");
+      m.textContent = txt;
+      m.style.display = "block";
+      m.style.background = ok ? "#0f2e22" : "#3b1d1d";
+      m.style.border = ok ? "1px solid #10b981" : "1px solid #ef4444";
+      m.style.color = ok ? "#a7f3d0" : "#fecaca";
+    }
+
+    function renderVault(v) {
+      vaultState = v;
+      document.getElementById("lastUpdate").textContent = "Updated: " + v.timestamp;
+      document.getElementById("dMask").textContent = v.delta_key_masked || "not set";
+      document.getElementById("bMask").textContent = v.bybit_key_masked || "not set";
+      document.getElementById("maxTrade").value = v.max_trade_inr;
+      document.getElementById("maxLoss").value = v.max_daily_loss_inr;
+
+      const ob = document.getElementById("optLiveBtn");
+      ob.textContent = v.options_live_enabled ? "Options Live: ON (Click to Stop)" : "Options Live: OFF (Click to Start)";
+      ob.className = v.options_live_enabled ? "red" : "green";
+
+      const fb = document.getElementById("fundLiveBtn");
+      fb.textContent = v.funding_live_enabled ? "Funding Live: ON (Click to Stop)" : "Funding Live: OFF (Click to Start)";
+      fb.className = v.funding_live_enabled ? "red" : "green";
+
+      document.getElementById("auditBody").innerHTML = (v.audit_log || []).map(a =>
+        `<tr><td>${a.ts}</td><td><strong>${a.event}</strong></td><td>${a.detail}</td></tr>`
+      ).join("");
+    }
+
+    async function loadVault() {
+      const res = await fetch("/api/live/status");
+      const data = await res.json();
+      renderVault(data.vault);
+    }
+
+    async function saveKeys() {
+      const pin = document.getElementById("vaultPin").value || "1234";
+      const res = await fetch("/api/live/keys", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          pin,
+          delta_api_key: document.getElementById("dKey").value,
+          delta_api_secret: document.getElementById("dSec").value,
+          bybit_api_key: document.getElementById("bKey").value,
+          bybit_api_secret: document.getElementById("bSec").value,
+          max_trade_inr: parseFloat(document.getElementById("maxTrade").value),
+          max_daily_loss_inr: parseFloat(document.getElementById("maxLoss").value),
+          new_pin: document.getElementById("newPin").value,
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return showMsg(data.detail || "Error saving keys", false);
+      renderVault(data.vault);
+      showMsg("Vault keys & safety caps saved.", true);
+    }
+
+    async function toggleLive(which) {
+      const pin = document.getElementById("vaultPin").value || "1234";
+      const payload = {pin};
+      if (which === "options") payload.options_live_enabled = !vaultState.options_live_enabled;
+      if (which === "funding") payload.funding_live_enabled = !vaultState.funding_live_enabled;
+      const res = await fetch("/api/live/toggle", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) return showMsg(data.detail || "Error toggling live mode", false);
+      renderVault(data.vault);
+      showMsg("Live status updated.", true);
+    }
+
+    async function killSwitch() {
+      const res = await fetch("/api/live/kill", {method: "POST"});
+      const data = await res.json();
+      renderVault(data.vault);
+      showMsg("EMERGENCY KILL SWITCH ACTIVATED — All live algos stopped.", false);
+    }
+
+    loadVault();
+  </script>
+</body>
+</html>
