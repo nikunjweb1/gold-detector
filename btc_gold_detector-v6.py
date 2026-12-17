@@ -1,11 +1,11 @@
 """
-Gold Detector v6 — Fast Cached Scanner, Paper Trading Engine & Live API Vault
+Gold Detector v6 — Scanner, 24/7 Paper Algo (₹1 Cr Default + Virtual Top-Up), & Live Vault
 Compares Delta Exchange India (5:30 PM IST expiry, ₹85/USD) vs. CoinSwitch / Shark / Bybit (1:30 PM IST expiry, ₹102/USDT)
 for BTC, ETH, and Gold (XAUT) Call & Put options.
 
 Pages:
     http://localhost:8000/       -> Live Arbitrage Scanner & Step-by-Step USD/INR Calculator
-    http://localhost:8000/paper  -> Paper Trading Algo Engine & Portfolio Ledger
+    http://localhost:8000/paper  -> Paper Trading Algo Engine & Portfolio Ledger (₹1 Cr default + Virtual Top-Up)
     http://localhost:8000/live   -> PIN-Protected Live API Vault
 
 Requirements:
@@ -15,6 +15,7 @@ Requirements:
 from concurrent.futures import ThreadPoolExecutor
 import csv
 from datetime import datetime, timedelta, timezone
+import hashlib
 import io
 import json
 import math
@@ -30,16 +31,16 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 import requests
 import uvicorn
 
-app = FastAPI(title="Gold Detector v6 — Fast Scanner & Paper Algo")
+app = FastAPI(title="Gold Detector v6 — Scanner & Paper Algo")
 
+IST = timezone(timedelta(hours=5, minutes=30))
 DELTA_TICKERS_URL = "https://api.india.delta.exchange/v2/tickers"
 DIRECT_BYBIT_TICKERS_URL = "https://api.bybit.com/v5/market/tickers"
 DEFAULT_BYBIT_PROXY_URL = "https://blue-frog-fe85.nikunjweb1.workers.dev"
-PROXY_CONFIG_FILE = "proxy_config.json"
-LEDGER_FILE = "paper_ledger.json"
-VAULT_FILE = "live_vault.json"
 
-IST_TZ = timezone(timedelta(hours=5, minutes=30))
+PROXY_CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "proxy_config.json")
+LEDGER_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "paper_ledger.json")
+VAULT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "live_vault.json")
 
 SESSION = requests.Session()
 SESSION.headers.update({"Accept": "application/json"})
@@ -50,7 +51,7 @@ MONTH_MAP = {
 }
 
 SUPPORTED_ASSETS = ("BTC", "ETH", "XAUT")
-ASSET_MIN_QTY = {"BTC": 0.01, "ETH": 0.10, "XAUT": 0.01}
+MIN_ASSET_QTY = {"BTC": 0.01, "ETH": 0.10, "XAUT": 0.01}
 DELTA_RE = re.compile(r"^([CP])-(BTC|ETH|XAUT)-(\d+(?:\.\d+)?)-(\d{6})$")
 BYBIT_RE = re.compile(r"^(BTC|ETH|XAUT)-(\d{1,2})([A-Z]{3})(\d{2})-(\d+(?:\.\d+)?)-([CP])(?:-(?:USDT|USDC))?$")
 
@@ -65,7 +66,11 @@ def safe_float(val: Any, default: float = 0.0) -> float:
 
 
 def now_ist_str() -> str:
-    return datetime.now(IST_TZ).strftime("%Y-%m-%d %H:%M:%S IST")
+    return datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST")
+
+
+def ist_hhmm_str() -> str:
+    return datetime.now(IST).strftime("%H:%M:%S")
 
 
 def delta_multiplier(asset: str) -> float:
@@ -73,8 +78,8 @@ def delta_multiplier(asset: str) -> float:
     return 1000.0 if asset.upper() == "BTC" else 100.0
 
 
-def asset_min_order_qty(asset: str, global_min: float = 0.01) -> float:
-    return max(global_min, ASSET_MIN_QTY.get(asset.upper(), 0.01))
+def asset_min_qty(asset: str, configured_min: float = 0.01) -> float:
+    return max(float(configured_min), MIN_ASSET_QTY.get(asset.upper(), 0.01))
 
 
 def load_bybit_proxy_url() -> str:
@@ -82,16 +87,16 @@ def load_bybit_proxy_url() -> str:
         try:
             with open(PROXY_CONFIG_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                url = str(data.get("bybit_proxy_url") or "").strip().rstrip("/")
-                if url:
-                    return url
+            u = str(data.get("bybit_proxy_url") or "").strip()
+            if u:
+                return u.rstrip("/")
         except Exception:
             pass
     return DEFAULT_BYBIT_PROXY_URL
 
 
 def save_bybit_proxy_url(url: str) -> str:
-    clean = (url or "").strip().rstrip("/")
+    clean = str(url or "").strip().rstrip("/")
     with open(PROXY_CONFIG_FILE, "w", encoding="utf-8") as f:
         json.dump({"bybit_proxy_url": clean}, f, indent=2)
     return clean
@@ -100,9 +105,9 @@ def save_bybit_proxy_url(url: str) -> str:
 def get_bybit_tickers_url() -> str:
     proxy = load_bybit_proxy_url()
     if proxy:
-        if "/v5/market/tickers" in proxy:
+        if proxy.endswith("/v5/market/tickers"):
             return proxy
-        return f"{proxy}/v5/market/tickers"
+        return proxy + "/v5/market/tickers"
     return DIRECT_BYBIT_TICKERS_URL
 
 
@@ -111,7 +116,9 @@ def parse_delta_symbol(symbol: str) -> Optional[Tuple[str, str, str, float]]:
     if not m:
         return None
     opt_type, asset, strike_str, ddmmyy = m.groups()
-    day, month, year = int(ddmmyy[0:2]), int(ddmmyy[2:4]), 2000 + int(ddmmyy[4:6])
+    day = int(ddmmyy[0:2])
+    month = int(ddmmyy[2:4])
+    year = 2000 + int(ddmmyy[4:6])
     try:
         expiry_iso = datetime(year, month, day).strftime("%Y-%m-%d")
     except ValueError:
@@ -152,22 +159,28 @@ def fetch_delta_options(assets: Tuple[str, ...] = SUPPORTED_ASSETS, timeout: flo
         if not key:
             continue
         quotes = item.get("quotes") or {}
+        bid = safe_float(quotes.get("best_bid"))
+        ask = safe_float(quotes.get("best_ask"))
+        bid_size = safe_float(quotes.get("bid_size"))
+        ask_size = safe_float(quotes.get("ask_size"))
+        mark = safe_float(item.get("mark_price"))
+        spot = safe_float(item.get("spot_price"))
+
         parsed[key] = {
             "symbol": symbol,
-            "bid": safe_float(quotes.get("best_bid")),
-            "ask": safe_float(quotes.get("best_ask")),
-            "bid_size": safe_float(quotes.get("bid_size")),
-            "ask_size": safe_float(quotes.get("ask_size")),
-            "mark": safe_float(item.get("mark_price")),
-            "spot": safe_float(item.get("spot_price")),
+            "bid": bid,
+            "ask": ask,
+            "bid_size": bid_size,
+            "ask_size": ask_size,
+            "mark": mark,
+            "spot": spot,
         }
     return parsed
 
 
 def fetch_bybit_options_for_coin(base_coin: str, timeout: float = 5.0) -> Dict[Tuple[str, str, str, float], Dict[str, Any]]:
     params = {"category": "option", "baseCoin": base_coin}
-    url = get_bybit_tickers_url()
-    resp = SESSION.get(url, params=params, timeout=timeout)
+    resp = SESSION.get(get_bybit_tickers_url(), params=params, timeout=timeout)
     resp.raise_for_status()
     payload = resp.json()
     if isinstance(payload, dict) and payload.get("retCode", 0) != 0:
@@ -206,6 +219,7 @@ def fetch_bybit_options_for_coin(base_coin: str, timeout: float = 5.0) -> Dict[T
 
     if items and not parsed:
         raise RuntimeError(f"Bybit ({base_coin}) returned {len(items)} items but none matched symbol format. Samples: {unparsed_samples}")
+
     return parsed
 
 
@@ -225,35 +239,47 @@ def fetch_bybit_options(assets: Tuple[str, ...] = SUPPORTED_ASSETS, timeout: flo
     return combined, warnings
 
 
-def calc_exchange_fee_usd(
+def compute_exchange_fee_usd(
+    exchange: str,
     qty: float,
-    spot_usd: float,
     option_price_usd: float,
-    notional_pct: float = 0.015,
-    cap_pct: float = 12.5,
-    gst_pct: float = 18.0,
+    spot_usd: float,
+    fee_override_per_leg: float = 0.0,
 ) -> float:
-    """Real exchange option fee: min(notional_pct% * Spot, cap_pct% * OptionPrice) * Qty * (1 + GST%)."""
+    """
+    Real exchange option fee + 18% GST:
+    - Delta: min(0.015% * Spot, 12.5% * OptionPrice) * Qty * 1.18
+    - Shark/Bybit/CS: min(0.010% * Spot, 3.5% * OptionPrice) * Qty * 1.18
+    If fee_override_per_leg > 0 is explicitly set, uses fee_override_per_leg * Qty * 1.18.
+    """
     if qty <= 0 or option_price_usd <= 0:
         return 0.0
-    notional_fee = (spot_usd * (notional_pct / 100.0)) if spot_usd > 0 else float("inf")
-    cap_fee = option_price_usd * (cap_pct / 100.0)
-    base_per_unit = min(notional_fee, cap_fee)
-    return base_per_unit * qty * (1.0 + gst_pct / 100.0)
+    if fee_override_per_leg > 0:
+        return round(fee_override_per_leg * qty * 1.18, 4)
+    ex = exchange.upper()
+    if ex == "DELTA":
+        notional_fee = spot_usd * 0.00015 if spot_usd > 0 else option_price_usd * 0.125
+        cap_fee = option_price_usd * 0.125
+    else:
+        notional_fee = spot_usd * 0.00010 if spot_usd > 0 else option_price_usd * 0.035
+        cap_fee = option_price_usd * 0.035
+    base_fee = min(notional_fee, cap_fee) * qty
+    return round(base_fee * 1.18, 4)
 
 
-def calc_short_margin_inr(
-    qty: float,
+def compute_short_margin_inr(
     sell_price_usd: float,
+    qty: float,
     spot_usd: float,
     shark_rate: float,
     short_margin_pct: float = 10.0,
 ) -> float:
-    """Realistic short option margin: max(1.5x premium, short_margin_pct% of spot, ₹500 minimum)."""
-    if qty <= 0:
-        return 0.0
+    """
+    Realistic Spot-Based Short Margin with ₹500 floor:
+    max(1.5 * SellPremium * Qty * Rate, (short_margin_pct/100) * Spot * Qty * Rate, ₹500)
+    """
     prem_margin = sell_price_usd * qty * shark_rate * 1.5
-    spot_margin = (spot_usd * (short_margin_pct / 100.0) * qty * shark_rate) if spot_usd > 0 else 0.0
+    spot_margin = (spot_usd * (max(0.0, short_margin_pct) / 100.0) * qty * shark_rate) if spot_usd > 0 else 0.0
     return round(max(prem_margin, spot_margin, 500.0), 2)
 
 
@@ -269,12 +295,8 @@ def calculate_dynamic_trade_size(
     max_trade_inr: float,
     delta_rate: float,
     shark_rate: float,
-    delta_notional_pct: float = 0.015,
-    delta_cap_pct: float = 12.5,
-    shark_notional_pct: float = 0.010,
-    shark_cap_pct: float = 3.5,
-    gst_pct: float = 18.0,
     short_margin_pct: float = 10.0,
+    fee_override_usd: float = 0.0,
 ) -> Dict[str, Any]:
     mult = delta_multiplier(asset)
     delta_units = delta_contracts_avail / mult
@@ -288,24 +310,20 @@ def calculate_dynamic_trade_size(
     else:
         tier = "THIN"
 
-    eff_min_qty = asset_min_order_qty(asset, min_qty)
+    eff_min_qty = asset_min_qty(asset, min_qty)
     raw_qty = bottleneck * (max(1.0, min(100.0, liquidity_usage_pct)) / 100.0)
 
-    unit_fee_d = calc_exchange_fee_usd(1.0, spot_usd, buy_price_usd, delta_notional_pct, delta_cap_pct, gst_pct)
+    unit_fee_d = compute_exchange_fee_usd("DELTA", 1.0, buy_price_usd, spot_usd, fee_override_usd)
     unit_buy_inr = (buy_price_usd + unit_fee_d) * delta_rate
-    unit_margin_inr = max(
-        sell_price_usd * shark_rate * 1.5,
-        (spot_usd * (short_margin_pct / 100.0) * shark_rate) if spot_usd > 0 else 0.0,
-    )
-    unit_cap_inr = unit_buy_inr + max(unit_margin_inr, 1.0)
+    unit_spot_margin = (spot_usd * (max(0.0, short_margin_pct) / 100.0) * shark_rate) if spot_usd > 0 else 0.0
+    unit_prem_margin = sell_price_usd * shark_rate * 1.5
+    unit_margin_inr = max(unit_prem_margin, unit_spot_margin)
+    unit_capital_inr = unit_buy_inr + max(unit_margin_inr, 1.0)
 
-    # Account for ₹500 minimum short margin floor so sizing doesn't exceed max_trade_inr
-    avail_for_qty = max_trade_inr
-    if unit_margin_inr > 0 and (raw_qty * unit_margin_inr) < 500.0:
-        avail_for_qty = max(0.0, max_trade_inr - 500.0)
-        unit_cap_inr = max(unit_buy_inr, 1.0)
+    # Account for the ₹500 minimum margin floor
+    avail_after_floor = max(0.0, max_trade_inr - 500.0) if unit_margin_inr < 500.0 else max_trade_inr
+    max_qty_by_cap = (avail_after_floor / unit_buy_inr) if (unit_margin_inr < 500.0 and unit_buy_inr > 0 and max_trade_inr >= 500.0) else (max_trade_inr / unit_capital_inr if unit_capital_inr > 0 else 0.0)
 
-    max_qty_by_cap = avail_for_qty / unit_cap_inr if unit_cap_inr > 0 else 0.0
     capped_qty = min(raw_qty, max_qty_by_cap)
     sized_qty = math.floor((capped_qty * 100.0) + 1e-9) / 100.0
     if sized_qty < eff_min_qty:
@@ -317,6 +335,7 @@ def calculate_dynamic_trade_size(
         "bottleneck_units": round(bottleneck, 4),
         "liquidity_tier": tier,
         "suggested_qty": round(sized_qty, 2),
+        "eff_min_qty": eff_min_qty,
     }
 
 
@@ -327,45 +346,45 @@ def compute_trade_breakdown(
     spot_usd: float = 0.0,
     delta_rate: float = 85.0,
     shark_rate: float = 102.0,
-    delta_notional_pct: float = 0.015,
-    delta_cap_pct: float = 12.5,
-    shark_notional_pct: float = 0.010,
-    shark_cap_pct: float = 3.5,
-    gst_pct: float = 18.0,
+    fee_override_usd: float = 0.0,
+    buy_exchange: str = "DELTA",
+    sell_exchange: str = "SHARK",
 ) -> Dict[str, float]:
     buy_gross_usd = buy_price_usd * qty
     sell_gross_usd = sell_price_usd * qty
-
-    fee_delta_usd = calc_exchange_fee_usd(qty, spot_usd, buy_price_usd, delta_notional_pct, delta_cap_pct, gst_pct)
-    fee_shark_usd = calc_exchange_fee_usd(qty, spot_usd, sell_price_usd, shark_notional_pct, shark_cap_pct, gst_pct)
-    total_fees_usd = fee_delta_usd + fee_shark_usd
+    fee_buy_usd = compute_exchange_fee_usd(buy_exchange, qty, buy_price_usd, spot_usd, fee_override_usd)
+    fee_sell_usd = compute_exchange_fee_usd(sell_exchange, qty, sell_price_usd, spot_usd, fee_override_usd)
+    total_fees_usd = fee_buy_usd + fee_sell_usd
 
     gross_spread_usd = sell_gross_usd - buy_gross_usd
     net_profit_usd = gross_spread_usd - total_fees_usd
 
-    buy_gross_inr = buy_gross_usd * delta_rate
-    sell_gross_inr = sell_gross_usd * shark_rate
-    fee_delta_inr = fee_delta_usd * delta_rate
-    fee_shark_inr = fee_shark_usd * shark_rate
-    total_fees_inr = fee_delta_inr + fee_shark_inr
+    buy_rate = delta_rate if buy_exchange.upper() == "DELTA" else shark_rate
+    sell_rate = shark_rate if sell_exchange.upper() != "DELTA" else delta_rate
 
-    buy_total_inr = buy_gross_inr + fee_delta_inr
-    sell_net_inr = sell_gross_inr - fee_shark_inr
-    fx_bonus_inr = (sell_gross_usd - fee_shark_usd) * (shark_rate - delta_rate)
+    buy_gross_inr = buy_gross_usd * buy_rate
+    sell_gross_inr = sell_gross_usd * sell_rate
+    fee_buy_inr = fee_buy_usd * buy_rate
+    fee_sell_inr = fee_sell_usd * sell_rate
+    total_fees_inr = fee_buy_inr + fee_sell_inr
+
+    buy_total_inr = buy_gross_inr + fee_buy_inr
+    sell_net_inr = sell_gross_inr - fee_sell_inr
+    fx_bonus_inr = (sell_gross_usd - fee_sell_usd) * (sell_rate - buy_rate)
     net_profit_inr = sell_net_inr - buy_total_inr
 
     return {
         "buy_gross_usd": round(buy_gross_usd, 2),
         "sell_gross_usd": round(sell_gross_usd, 2),
-        "fee_delta_usd": round(fee_delta_usd, 2),
-        "fee_shark_usd": round(fee_shark_usd, 2),
-        "total_fees_usd": round(total_fees_usd, 2),
+        "fee_delta_usd": round(fee_buy_usd if buy_exchange.upper() == "DELTA" else fee_sell_usd, 4),
+        "fee_shark_usd": round(fee_sell_usd if sell_exchange.upper() != "DELTA" else fee_buy_usd, 4),
+        "total_fees_usd": round(total_fees_usd, 4),
         "gross_spread_usd": round(gross_spread_usd, 2),
         "net_profit_usd": round(net_profit_usd, 2),
         "buy_gross_inr": round(buy_gross_inr, 2),
         "sell_gross_inr": round(sell_gross_inr, 2),
-        "fee_delta_inr": round(fee_delta_inr, 2),
-        "fee_shark_inr": round(fee_shark_inr, 2),
+        "fee_delta_inr": round(fee_buy_inr if buy_exchange.upper() == "DELTA" else fee_sell_inr, 2),
+        "fee_shark_inr": round(fee_sell_inr if sell_exchange.upper() != "DELTA" else fee_buy_inr, 2),
         "total_fees_inr": round(total_fees_inr, 2),
         "buy_total_inr": round(buy_total_inr, 2),
         "sell_net_inr": round(sell_net_inr, 2),
@@ -382,18 +401,14 @@ def compute_arbitrage_rows(
     option_type: str = "ALL",
     direction: str = "SELL_COINSWITCH_BUY_DELTA",
     only_liquid: bool = True,
-    roi_basis: str = "VIDEO",
     liquidity_usage_pct: float = 50.0,
     min_qty: float = 0.01,
-    max_trade_inr: float = 20000.0,
+    max_trade_inr: float = 200000.0,
     delta_rate: float = 85.0,
     shark_rate: float = 102.0,
-    delta_notional_pct: float = 0.015,
-    delta_cap_pct: float = 12.5,
-    shark_notional_pct: float = 0.010,
-    shark_cap_pct: float = 3.5,
-    gst_pct: float = 18.0,
     short_margin_pct: float = 10.0,
+    fee_override_usd: float = 0.0,
+    roi_basis: str = "VIDEO",
 ) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
     common_keys = set(delta_map.keys()) & set(bybit_map.keys())
@@ -407,9 +422,12 @@ def compute_arbitrage_rows(
         if option_type != "ALL" and opt_label != option_type:
             continue
 
-        # Skip contracts whose 1:30 PM IST (08:00 UTC) leg already expired
-        exp_dt = datetime.strptime(expiry_iso, "%Y-%m-%d").replace(hour=8, minute=0, tzinfo=timezone.utc)
-        if now_utc >= exp_dt:
+        # Skip contracts whose 1:30 PM IST (08:00 UTC) expiry has already passed
+        try:
+            exp_dt = datetime.strptime(expiry_iso, "%Y-%m-%d").replace(hour=8, minute=0, tzinfo=timezone.utc)
+            if now_utc >= exp_dt:
+                continue
+        except ValueError:
             continue
 
         d = delta_map[key]
@@ -419,50 +437,56 @@ def compute_arbitrage_rows(
             buy_ex, sell_ex = "Delta", "CoinSwitch / Bybit"
             buy_price, delta_avail = d["ask"], d["ask_size"]
             sell_price, bybit_avail = b["bid"], b["bid_size"]
-            rev_d_exit, rev_b_exit = d["bid"], b["ask"]
+            early_delta_bid = d["bid"]
+            early_bybit_ask = b["ask"]
         else:
             buy_ex, sell_ex = "CoinSwitch / Bybit", "Delta"
             buy_price, bybit_avail = b["ask"], b["ask_size"]
             sell_price, delta_avail = d["bid"], d["bid_size"]
-            rev_d_exit, rev_b_exit = d["ask"], b["bid"]
+            early_delta_bid = d["ask"]
+            early_bybit_ask = b["bid"]
 
         if only_liquid and (buy_price <= 0 or sell_price <= 0 or delta_avail <= 0 or bybit_avail <= 0):
             continue
         if buy_price <= 0:
             continue
 
-        spot_usd = float(d["spot"] or b["spot"] or 0.0)
+        spot_val = round(d["spot"] or b["spot"], 2)
         spread_usd = sell_price - buy_price
-        return_pct = (spread_usd / buy_price) * 100.0
+        video_return_pct = (spread_usd / buy_price) * 100.0
 
-        # Entry-only Decay ROI % (entry fees + entry Bid/Ask only; ₹0 exit fee at auto-decay)
-        bd_entry = compute_trade_breakdown(
-            1.0, buy_price, sell_price, spot_usd,
-            delta_rate, shark_rate, delta_notional_pct, delta_cap_pct, shark_notional_pct, shark_cap_pct, gst_pct,
+        # Unit economics for Decay ROI % (entry fees + entry Bid/Ask only) vs Worst-Case Early Exit ROI %
+        brk = compute_trade_breakdown(
+            qty=1.0,
+            buy_price_usd=buy_price,
+            sell_price_usd=sell_price,
+            spot_usd=spot_val,
+            delta_rate=delta_rate,
+            shark_rate=shark_rate,
+            fee_override_usd=fee_override_usd,
+            buy_exchange="DELTA" if buy_ex == "Delta" else "SHARK",
+            sell_exchange="SHARK" if sell_ex != "Delta" else "DELTA",
         )
-        unit_margin_inr = max(
-            sell_price * shark_rate * 1.5,
-            (spot_usd * (short_margin_pct / 100.0) * shark_rate) if spot_usd > 0 else 0.0,
-        )
-        unit_cap_inr = bd_entry["buy_total_inr"] + max(unit_margin_inr, 1.0)
-        decay_roi_pct = (bd_entry["net_profit_inr"] / unit_cap_inr) * 100.0 if unit_cap_inr > 0 else 0.0
+        unit_margin = compute_short_margin_inr(sell_price, 1.0, spot_val, shark_rate, short_margin_pct)
+        unit_traded = brk["buy_total_inr"] + unit_margin
+        decay_roi_pct = (brk["net_profit_inr"] / unit_traded * 100.0) if unit_traded > 0 else 0.0
 
-        # Worst-case early exit ROI % (instant liquidation at opposing Bid/Ask + exit fees)
-        exit_d_fee_inr = calc_exchange_fee_usd(1.0, spot_usd, rev_d_exit, delta_notional_pct, delta_cap_pct, gst_pct) * delta_rate
-        exit_b_fee_inr = calc_exchange_fee_usd(1.0, spot_usd, rev_b_exit, shark_notional_pct, shark_cap_pct, gst_pct) * shark_rate
-        worst_pnl_inr = ((rev_d_exit * delta_rate) - exit_d_fee_inr - bd_entry["buy_total_inr"]) + (
-            bd_entry["sell_net_inr"] - (rev_b_exit * shark_rate) - exit_b_fee_inr
-        )
-        worst_roi_pct = (worst_pnl_inr / unit_cap_inr) * 100.0 if unit_cap_inr > 0 else 0.0
-
-        if roi_basis == "WORST_CASE":
-            active_metric = worst_roi_pct
-        elif roi_basis == "DECAY_ROI":
-            active_metric = decay_roi_pct
+        # Worst-Case Early Exit ROI %
+        if direction in ("SELL_COINSWITCH_BUY_DELTA", "SELL_SHARK_BUY_DELTA"):
+            exit_fee_d = compute_exchange_fee_usd("DELTA", 1.0, early_delta_bid, spot_val, fee_override_usd)
+            exit_fee_s = compute_exchange_fee_usd("SHARK", 1.0, early_bybit_ask, spot_val, fee_override_usd)
+            worst_exit_inr = ((early_delta_bid - exit_fee_d) * delta_rate) - ((early_bybit_ask + exit_fee_s) * shark_rate)
+            worst_net_inr = (brk["sell_net_inr"] - brk["buy_total_inr"]) + worst_exit_inr - (sell_price * shark_rate - buy_price * delta_rate)
+            # Direct exact worst-case early exit INR:
+            worst_net_inr = ((early_delta_bid - exit_fee_d) * delta_rate - brk["buy_total_inr"]) + (brk["sell_net_inr"] - (early_bybit_ask + exit_fee_s) * shark_rate)
         else:
-            active_metric = return_pct
+            exit_fee_d = compute_exchange_fee_usd("DELTA", 1.0, early_delta_bid, spot_val, fee_override_usd)
+            exit_fee_s = compute_exchange_fee_usd("SHARK", 1.0, early_bybit_ask, spot_val, fee_override_usd)
+            worst_net_inr = ((early_bybit_ask - exit_fee_s) * shark_rate - brk["buy_total_inr"]) + (brk["sell_net_inr"] - (early_delta_bid + exit_fee_d) * delta_rate)
+        worst_roi_pct = (worst_net_inr / unit_traded * 100.0) if unit_traded > 0 else 0.0
 
-        if active_metric < min_return_pct:
+        sort_metric = worst_roi_pct if roi_basis == "WORST_CASE" else video_return_pct
+        if sort_metric < min_return_pct:
             continue
 
         sizing = calculate_dynamic_trade_size(
@@ -471,18 +495,14 @@ def compute_arbitrage_rows(
             bybit_units_avail=bybit_avail,
             buy_price_usd=buy_price,
             sell_price_usd=sell_price,
-            spot_usd=spot_usd,
+            spot_usd=spot_val,
             liquidity_usage_pct=liquidity_usage_pct,
             min_qty=min_qty,
             max_trade_inr=max_trade_inr,
             delta_rate=delta_rate,
             shark_rate=shark_rate,
-            delta_notional_pct=delta_notional_pct,
-            delta_cap_pct=delta_cap_pct,
-            shark_notional_pct=shark_notional_pct,
-            shark_cap_pct=shark_cap_pct,
-            gst_pct=gst_pct,
             short_margin_pct=short_margin_pct,
+            fee_override_usd=fee_override_usd,
         )
 
         rows.append({
@@ -505,187 +525,139 @@ def compute_arbitrage_rows(
             "buy_price": round(buy_price, 2),
             "sell_price": round(sell_price, 2),
             "spread_usd": round(spread_usd, 2),
-            "return_pct": round(return_pct, 2),
+            "return_pct": round(video_return_pct, 2),
             "decay_roi_pct": round(decay_roi_pct, 2),
             "worst_roi_pct": round(worst_roi_pct, 2),
-            "active_metric": round(active_metric, 2),
-            "spot": round(spot_usd, 2),
+            "spot": spot_val,
             **sizing,
         })
 
-    rows.sort(key=lambda r: r["active_metric"], reverse=True)
+    key_name = "worst_roi_pct" if roi_basis == "WORST_CASE" else "return_pct"
+    rows.sort(key=lambda r: r[key_name], reverse=True)
     return rows
 
 class PaperTradingEngine:
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        self._last_disk_save_ts = 0.0
+        self._last_save_ts = 0.0
         self._dirty = False
-        self.reset(starting_capital_inr=100000.0, persist=False)
-        self._load_ledger()
+        if not self._load_ledger():
+            self.reset(starting_capital_inr=10000000.0, shark_split_pct=75.0)
 
     def _default_config(self) -> Dict[str, Any]:
         return {
             "assets": "ALL",
             "min_return_pct": 50.0,
-            "max_open_trades": 3,
+            "max_open_trades": 5,
             "liquidity_usage_pct": 50.0,
             "min_qty": 0.01,
             "max_alloc_pct": 20.0,
             "delta_rate": 85.0,
             "shark_rate": 102.0,
-            "delta_notional_pct": 0.015,
-            "delta_cap_pct": 12.5,
-            "shark_notional_pct": 0.010,
-            "shark_cap_pct": 3.5,
-            "gst_pct": 18.0,
             "short_margin_pct": 10.0,
             "slippage_pct": 0.0,
+            "fee_per_leg_usd": 0.0,
             "mtm_mode": "MARK",
             "hedge_enabled": False,
             "hedge_otm_pct": 10.0,
             "hedge_max_cost_pct": 20.0,
         }
 
-    def reset(self, starting_capital_inr: float = 100000.0, persist: bool = True) -> None:
-        with self.lock:
-            half = round(starting_capital_inr / 2.0, 2)
-            self.algo_enabled = False
-            self.starting_capital_inr = starting_capital_inr
-            self.delta_cash_inr = half
-            self.shark_cash_inr = half
-            self.config: Dict[str, Any] = self._default_config()
-            self.open_positions: List[Dict[str, Any]] = []
-            self.closed_trades: List[Dict[str, Any]] = []
-            if persist:
-                self._save_ledger_locked(force=True)
-
-    def _load_ledger(self) -> None:
-        if not os.path.exists(LEDGER_FILE):
+    def _save_ledger_locked(self, force: bool = False) -> None:
+        now = time.time()
+        if not force and (now - self._last_save_ts) < 15.0:
+            self._dirty = True
             return
+        try:
+            payload = {
+                "algo_enabled": self.algo_enabled,
+                "starting_capital_inr": self.starting_capital_inr,
+                "delta_cash_inr": self.delta_cash_inr,
+                "shark_cash_inr": self.shark_cash_inr,
+                "config": self.config,
+                "open_positions": self.open_positions,
+                "closed_trades": self.closed_trades[:200],
+            }
+            tmp_path = LEDGER_FILE + ".tmp"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f)
+            os.replace(tmp_path, LEDGER_FILE)
+            self._last_save_ts = now
+            self._dirty = False
+        except Exception:
+            pass
+
+    def _load_ledger(self) -> bool:
+        if not os.path.exists(LEDGER_FILE):
+            return False
         try:
             with open(LEDGER_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
             with self.lock:
                 self.algo_enabled = bool(data.get("algo_enabled", False))
-                self.starting_capital_inr = safe_float(data.get("starting_capital_inr"), 100000.0)
-                self.delta_cash_inr = safe_float(data.get("delta_cash_inr"), self.starting_capital_inr / 2.0)
-                self.shark_cash_inr = safe_float(data.get("shark_cash_inr"), self.starting_capital_inr / 2.0)
+                self.starting_capital_inr = safe_float(data.get("starting_capital_inr"), 10000000.0)
+                self.delta_cash_inr = safe_float(data.get("delta_cash_inr"), 2500000.0)
+                self.shark_cash_inr = safe_float(data.get("shark_cash_inr"), 7500000.0)
                 cfg = self._default_config()
                 cfg.update(data.get("config") or {})
                 self.config = cfg
                 self.open_positions = list(data.get("open_positions") or [])
                 self.closed_trades = list(data.get("closed_trades") or [])
+                return True
         except Exception:
-            pass
+            return False
 
-    def _save_ledger_locked(self, force: bool = False) -> None:
-        now = time.time()
-        if not force and (not self._dirty or (now - self._last_disk_save_ts) < 15.0):
-            return
-        payload = {
-            "algo_enabled": self.algo_enabled,
-            "starting_capital_inr": self.starting_capital_inr,
-            "delta_cash_inr": self.delta_cash_inr,
-            "shark_cash_inr": self.shark_cash_inr,
-            "config": self.config,
-            "open_positions": self.open_positions,
-            "closed_trades": self.closed_trades[:100],
-        }
-        tmp_path = f"{LEDGER_FILE}.tmp"
-        try:
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(payload, f)
-            os.replace(tmp_path, LEDGER_FILE)
-            self._last_disk_save_ts = now
-            self._dirty = False
-        except Exception:
-            pass
+    def reset(self, starting_capital_inr: float = 10000000.0, shark_split_pct: float = 75.0) -> None:
+        with self.lock:
+            cap = max(1000.0, float(starting_capital_inr))
+            s_pct = max(10.0, min(90.0, float(shark_split_pct)))
+            shark_part = round(cap * (s_pct / 100.0), 2)
+            delta_part = round(cap - shark_part, 2)
+            self.algo_enabled = False
+            self.starting_capital_inr = cap
+            self.delta_cash_inr = delta_part
+            self.shark_cash_inr = shark_part
+            self.config = self._default_config()
+            self.open_positions = []
+            self.closed_trades = []
+            self._save_ledger_locked(force=True)
 
-    def _compute_mtm_pair(self, pos: Dict[str, Any]) -> Tuple[float, float, float, float]:
-        """Returns (mark_inr, mark_usd, worst_inr, worst_usd)."""
-        qty = float(pos["qty"])
-        d_rate = float(pos["delta_rate"])
-        s_rate = float(pos["shark_rate"])
-        spot = float(pos.get("spot_usd") or 0.0)
-        shark_decayed = bool(pos.get("shark_decayed", False))
-
-        cur_d_bid = float(pos.get("current_delta_bid", pos["entry_buy_usd"]))
-        cur_b_ask = float(pos.get("current_bybit_ask", pos["entry_sell_usd"]))
-        cur_d_mark = float(pos.get("current_delta_mark") or cur_d_bid)
-        cur_b_mark = float(pos.get("current_bybit_mark") or cur_b_ask)
-
-        d_not = float(pos.get("delta_notional_pct", self.config["delta_notional_pct"]))
-        d_cap = float(pos.get("delta_cap_pct", self.config["delta_cap_pct"]))
-        s_not = float(pos.get("shark_notional_pct", self.config["shark_notional_pct"]))
-        s_cap = float(pos.get("shark_cap_pct", self.config["shark_cap_pct"]))
-        gst = float(pos.get("gst_pct", self.config["gst_pct"]))
-
-        # Mark Price mode (entry-only fees; ₹0 exit fee assumed for auto-decay)
-        d_mark_pnl_inr = (cur_d_mark * qty * d_rate) - float(pos["buy_cost_inr"])
-        if shark_decayed:
-            s_mark_pnl_inr = float(pos.get("shark_realized_inr", 0.0))
-            s_mark_usd_leg = float(pos.get("shark_realized_usd", 0.0))
-        else:
-            s_mark_pnl_inr = float(pos["sell_credit_inr"]) - (cur_b_mark * qty * s_rate)
-            s_mark_usd_leg = (float(pos["entry_sell_usd"]) - cur_b_mark) * qty - float(pos.get("entry_fee_shark_usd", 0.0))
-
-        mark_inr = round(d_mark_pnl_inr + s_mark_pnl_inr, 2)
-        d_mark_usd_leg = (cur_d_mark - float(pos["entry_buy_usd"])) * qty - float(pos.get("entry_fee_delta_usd", 0.0))
-        mark_usd = round(d_mark_usd_leg + s_mark_usd_leg, 2)
-
-        # Worst-Case Liquidation mode (instant Bid/Ask close + exit fees)
-        exit_d_fee_usd = calc_exchange_fee_usd(qty, spot, cur_d_bid, d_not, d_cap, gst)
-        d_worst_pnl_inr = ((cur_d_bid - exit_d_fee_usd) * qty * 0.0)  # placeholder avoided below
-        d_worst_pnl_inr = ((cur_d_bid * qty - exit_d_fee_usd) * d_rate) - float(pos["buy_cost_inr"])
-        d_worst_usd_leg = (cur_d_bid - float(pos["entry_buy_usd"])) * qty - float(pos.get("entry_fee_delta_usd", 0.0)) - exit_d_fee_usd
-
-        if shark_decayed:
-            s_worst_pnl_inr = float(pos.get("shark_realized_inr", 0.0))
-            s_worst_usd_leg = float(pos.get("shark_realized_usd", 0.0))
-        else:
-            exit_s_fee_usd = calc_exchange_fee_usd(qty, spot, cur_b_ask, s_not, s_cap, gst)
-            s_worst_pnl_inr = float(pos["sell_credit_inr"]) - ((cur_b_ask * qty + exit_s_fee_usd) * s_rate)
-            s_worst_usd_leg = (float(pos["entry_sell_usd"]) - cur_b_ask) * qty - float(pos.get("entry_fee_shark_usd", 0.0)) - exit_s_fee_usd
-
-        worst_inr = round(d_worst_pnl_inr + s_worst_pnl_inr, 2)
-        worst_usd = round(d_worst_usd_leg + s_worst_usd_leg, 2)
-
-        return mark_inr, mark_usd, worst_inr, worst_usd
-
-    def _apply_active_mtm_locked(self, pos: Dict[str, Any]) -> None:
-        mark_inr, mark_usd, worst_inr, worst_usd = self._compute_mtm_pair(pos)
-        traded_inr = float(pos.get("traded_amount_inr") or (float(pos["buy_cost_inr"]) + float(pos["margin_locked_inr"])))
-        mode = str(self.config.get("mtm_mode", "MARK")).upper()
-
-        if mode == "WORST_CASE":
-            u_inr, u_usd = worst_inr, worst_usd
-            alt_inr, alt_usd = mark_inr, mark_usd
-        else:
-            u_inr, u_usd = mark_inr, mark_usd
-            alt_inr, alt_usd = worst_inr, worst_usd
-
-        pos["unrealized_inr"] = u_inr
-        pos["unrealized_usd"] = u_usd
-        pos["roi_pct"] = round((u_inr / traded_inr) * 100.0, 2) if traded_inr > 0 else 0.0
-        pos["alt_unrealized_inr"] = alt_inr
-        pos["alt_unrealized_usd"] = alt_usd
-        pos["alt_roi_pct"] = round((alt_inr / traded_inr) * 100.0, 2) if traded_inr > 0 else 0.0
-        pos["max_profit_inr"] = round(max(float(pos.get("max_profit_inr", u_inr)), u_inr), 2)
-        pos["max_loss_inr"] = round(min(float(pos.get("max_loss_inr", u_inr)), u_inr), 2)
+    def deposit_funds(self, amount_inr: float, target: str = "SHARK") -> Tuple[bool, str]:
+        amt = round(float(amount_inr), 2)
+        if amt <= 0:
+            return False, "Deposit amount must be greater than ₹0."
+        t = str(target or "SHARK").upper()
+        with self.lock:
+            if t == "DELTA":
+                self.delta_cash_inr = round(self.delta_cash_inr + amt, 2)
+                msg = f"Added ₹{amt:,.0f} virtual cash to Delta Exchange."
+            elif t == "SPLIT":
+                s_part = round(amt * 0.75, 2)
+                d_part = round(amt - s_part, 2)
+                self.delta_cash_inr = round(self.delta_cash_inr + d_part, 2)
+                self.shark_cash_inr = round(self.shark_cash_inr + s_part, 2)
+                msg = f"Added ₹{amt:,.0f} (₹{d_part:,.0f} Delta / ₹{s_part:,.0f} Shark)."
+            else:
+                self.shark_cash_inr = round(self.shark_cash_inr + amt, 2)
+                msg = f"Added ₹{amt:,.0f} virtual cash to CoinSwitch / Shark."
+            self.starting_capital_inr = round(self.starting_capital_inr + amt, 2)
+            self._save_ledger_locked(force=True)
+            return True, msg
 
     def update_config(self, updates: Dict[str, Any]) -> Dict[str, Any]:
         with self.lock:
             for k in (
                 "assets", "min_return_pct", "max_open_trades", "liquidity_usage_pct",
                 "min_qty", "max_alloc_pct", "delta_rate", "shark_rate",
-                "delta_notional_pct", "delta_cap_pct", "shark_notional_pct", "shark_cap_pct",
-                "gst_pct", "short_margin_pct", "slippage_pct", "mtm_mode",
+                "short_margin_pct", "slippage_pct", "fee_per_leg_usd", "mtm_mode",
                 "hedge_enabled", "hedge_otm_pct", "hedge_max_cost_pct",
             ):
                 if k in updates and updates[k] is not None:
-                    if k in ("assets", "mtm_mode"):
+                    if k == "assets":
                         self.config[k] = str(updates[k]).upper()
+                    elif k == "mtm_mode":
+                        m = str(updates[k]).upper()
+                        self.config[k] = "WORST_CASE" if m == "WORST_CASE" else "MARK"
                     elif k == "max_open_trades":
                         self.config[k] = max(1, int(updates[k]))
                     elif k == "hedge_enabled":
@@ -695,53 +667,175 @@ class PaperTradingEngine:
             if "algo_enabled" in updates:
                 self.algo_enabled = bool(updates["algo_enabled"])
 
+            # Immediately recompute MTM & ROI for all open positions so UI updates instantaneously
             for pos in self.open_positions:
-                self._apply_active_mtm_locked(pos)
+                self._refresh_position_mtm_locked(pos)
+
             self._save_ledger_locked(force=True)
             return dict(self.config)
 
-    def _open_trade_locked(self, row: Dict[str, Any], qty: float, source_mode: str = "AUTO") -> Optional[Dict[str, Any]]:
-        if qty <= 0:
+    def _compute_mtm_for_mode(
+        self,
+        pos: Dict[str, Any],
+        mode: str,
+        cur_d_bid: float,
+        cur_b_ask: float,
+        cur_d_mark: float,
+        cur_b_mark: float,
+    ) -> Tuple[float, float, float]:
+        qty = pos["qty"]
+        d_rate = pos["delta_rate"]
+        s_rate = pos["shark_rate"]
+        use_mark = (mode == "MARK")
+
+        d_val = (cur_d_mark if cur_d_mark > 0 else cur_d_bid) if use_mark else cur_d_bid
+        delta_mtm_inr = (d_val * qty * d_rate) - pos["buy_cost_inr"]
+        delta_mtm_usd = (d_val - pos["entry_buy_usd"]) * qty - pos.get("fee_delta_entry_usd", 0.0)
+
+        if pos.get("shark_settled"):
+            shark_mtm_inr = pos.get("shark_realized_inr", 0.0)
+            shark_mtm_usd = pos.get("shark_realized_usd", 0.0)
+        else:
+            b_val = (cur_b_mark if cur_b_mark >= 0 else cur_b_ask) if use_mark else cur_b_ask
+            if use_mark:
+                shark_mtm_inr = pos["sell_credit_inr"] - (b_val * qty * s_rate)
+                shark_mtm_usd = (pos["entry_sell_usd"] - b_val) * qty - pos.get("fee_shark_entry_usd", 0.0)
+            else:
+                exit_fee_d = compute_exchange_fee_usd("DELTA", qty, d_val, pos.get("spot_entry", 0.0), pos["fee_per_leg_usd"])
+                exit_fee_s = compute_exchange_fee_usd("SHARK", qty, b_val, pos.get("spot_entry", 0.0), pos["fee_per_leg_usd"])
+                delta_mtm_inr -= exit_fee_d * d_rate
+                delta_mtm_usd -= exit_fee_d
+                shark_mtm_inr = pos["sell_credit_inr"] - ((b_val * qty + exit_fee_s) * s_rate)
+                shark_mtm_usd = (pos["entry_sell_usd"] - b_val) * qty - pos.get("fee_shark_entry_usd", 0.0) - exit_fee_s
+
+        # Optional Disaster Hedge MTM
+        hedge_mtm_inr = 0.0
+        hedge_mtm_usd = 0.0
+        if pos.get("hedge_strike") and not pos.get("shark_settled"):
+            h_bid = pos.get("hedge_cur_bid", 0.0)
+            hedge_mtm_inr = (h_bid * qty * s_rate) - pos.get("hedge_cost_inr", 0.0)
+            hedge_mtm_usd = (h_bid - pos.get("hedge_entry_usd", 0.0)) * qty
+
+        mtm_inr = round(delta_mtm_inr + shark_mtm_inr + hedge_mtm_inr, 2)
+        mtm_usd = round(delta_mtm_usd + shark_mtm_usd + hedge_mtm_usd, 2)
+        traded_inr = pos.get("traded_amount_inr") or (pos["buy_cost_inr"] + pos["margin_locked_inr"])
+        roi_pct = round((mtm_inr / traded_inr * 100.0), 2) if traded_inr > 0 else 0.0
+        return mtm_inr, mtm_usd, roi_pct
+
+    def _refresh_position_mtm_locked(self, pos: Dict[str, Any]) -> None:
+        cur_d_bid = float(pos.get("current_delta_bid", 0.0))
+        cur_b_ask = float(pos.get("current_bybit_ask", 0.0))
+        cur_d_mark = float(pos.get("current_delta_mark", cur_d_bid))
+        cur_b_mark = float(pos.get("current_bybit_mark", cur_b_ask))
+
+        m_inr, m_usd, m_roi = self._compute_mtm_for_mode(pos, "MARK", cur_d_bid, cur_b_ask, cur_d_mark, cur_b_mark)
+        w_inr, w_usd, w_roi = self._compute_mtm_for_mode(pos, "WORST_CASE", cur_d_bid, cur_b_ask, cur_d_mark, cur_b_mark)
+
+        pos["mark_unrealized_inr"] = m_inr
+        pos["mark_unrealized_usd"] = m_usd
+        pos["mark_roi_pct"] = m_roi
+        pos["worst_unrealized_inr"] = w_inr
+        pos["worst_unrealized_usd"] = w_usd
+        pos["worst_roi_pct"] = w_roi
+
+        active_mode = str(self.config.get("mtm_mode", "MARK")).upper()
+        if active_mode == "WORST_CASE":
+            pos["unrealized_inr"], pos["unrealized_usd"], pos["roi_pct"] = w_inr, w_usd, w_roi
+            pos["alt_unrealized_inr"], pos["alt_unrealized_usd"], pos["alt_roi_pct"] = m_inr, m_usd, m_roi
+        else:
+            pos["unrealized_inr"], pos["unrealized_usd"], pos["roi_pct"] = m_inr, m_usd, m_roi
+            pos["alt_unrealized_inr"], pos["alt_unrealized_usd"], pos["alt_roi_pct"] = w_inr, w_usd, w_roi
+
+        pos["max_profit_inr"] = round(max(pos.get("max_profit_inr", m_inr), pos["unrealized_inr"]), 2)
+        pos["max_drawdown_inr"] = round(min(pos.get("max_drawdown_inr", m_inr), pos["unrealized_inr"]), 2)
+
+    def _select_hedge_leg_locked(
+        self,
+        row: Dict[str, Any],
+        bybit_map: Dict[Tuple[str, str, str, float], Dict[str, Any]],
+    ) -> Optional[Dict[str, Any]]:
+        if not self.config.get("hedge_enabled"):
             return None
+        asset = row["asset"]
+        opt_code = "C" if row["type"] == "CALL" else "P"
+        expiry = row["expiry"]
+        short_strike = float(row["strike"])
+        otm_pct = float(self.config.get("hedge_otm_pct", 10.0)) / 100.0
+        target_strike = short_strike * (1.0 + otm_pct) if opt_code == "C" else short_strike * (1.0 - otm_pct)
+        max_cost = max(0.01, float(row["spread_usd"]) * (float(self.config.get("hedge_max_cost_pct", 20.0)) / 100.0))
+
+        candidates = []
+        for (k_asset, k_opt, k_exp, k_strike), q in bybit_map.items():
+            if k_asset != asset or k_opt != opt_code or k_exp != expiry:
+                continue
+            if opt_code == "C" and k_strike <= short_strike:
+                continue
+            if opt_code == "P" and k_strike >= short_strike:
+                continue
+            ask = safe_float(q.get("ask"))
+            if ask <= 0:
+                continue
+            candidates.append((k_strike, ask, safe_float(q.get("bid")), abs(k_strike - target_strike)))
+
+        if not candidates:
+            return None
+        in_budget = [c for c in candidates if c[1] <= max_cost]
+        pool = in_budget if in_budget else sorted(candidates, key=lambda x: x[1])
+        best = min(pool, key=lambda x: x[3])
+        return {"strike": best[0], "ask": best[1], "bid": best[2]}
+
+    def _open_trade_locked(
+        self,
+        row: Dict[str, Any],
+        qty: float,
+        source_mode: str = "AUTO",
+        bybit_map: Optional[Dict[Tuple[str, str, str, float], Dict[str, Any]]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        eff_min = asset_min_qty(row["asset"], float(self.config.get("min_qty", 0.01)))
+        if qty < eff_min:
+            return None
+
         d_rate = float(self.config["delta_rate"])
         s_rate = float(self.config["shark_rate"])
-        d_not = float(self.config["delta_notional_pct"])
-        d_cap = float(self.config["delta_cap_pct"])
-        s_not = float(self.config["shark_notional_pct"])
-        s_cap = float(self.config["shark_cap_pct"])
-        gst = float(self.config["gst_pct"])
-        short_margin_pct = float(self.config["short_margin_pct"])
-        slip_pct = max(0.0, float(self.config.get("slippage_pct", 0.0)))
+        fee_ovr = float(self.config["fee_per_leg_usd"])
+        slip = max(0.0, float(self.config.get("slippage_pct", 0.0))) / 100.0
+        spot_val = float(row.get("spot") or 0.0)
 
-        raw_buy = float(row["buy_price"])
-        raw_sell = float(row["sell_price"])
-        buy_price = round(raw_buy * (1.0 + slip_pct / 100.0), 4)
-        sell_price = round(max(0.01, raw_sell * (1.0 - slip_pct / 100.0)), 4)
-        spot_usd = float(row.get("spot") or 0.0)
+        buy_price = round(float(row["buy_price"]) * (1.0 + slip), 4)
+        sell_price = round(max(0.01, float(row["sell_price"]) * (1.0 - slip)), 4)
 
-        breakdown = compute_trade_breakdown(
-            qty, buy_price, sell_price, spot_usd,
-            d_rate, s_rate, d_not, d_cap, s_not, s_cap, gst,
-        )
-        if breakdown["net_profit_inr"] <= 0 and source_mode == "AUTO":
+        breakdown = compute_trade_breakdown(qty, buy_price, sell_price, spot_val, d_rate, s_rate, fee_ovr)
+        if breakdown["net_profit_inr"] <= 0:
             return None
 
         buy_cost_inr = breakdown["buy_total_inr"]
         sell_credit_inr = breakdown["sell_net_inr"]
-        margin_locked_inr = calc_short_margin_inr(qty, sell_price, spot_usd, s_rate, short_margin_pct)
-        traded_amount_inr = round(buy_cost_inr + margin_locked_inr, 2)
-        traded_amount_usd = round((buy_cost_inr / d_rate) + (margin_locked_inr / s_rate), 2)
+        margin_locked_inr = compute_short_margin_inr(
+            sell_price, qty, spot_val, s_rate, float(self.config.get("short_margin_pct", 10.0))
+        )
 
-        if buy_cost_inr > self.delta_cash_inr or margin_locked_inr > self.shark_cash_inr:
+        # Optional Disaster Hedge
+        hedge_info = self._select_hedge_leg_locked(row, bybit_map) if bybit_map else None
+        hedge_cost_inr = 0.0
+        if hedge_info:
+            h_fee = compute_exchange_fee_usd("SHARK", qty, hedge_info["ask"], spot_val, fee_ovr)
+            hedge_cost_inr = round((hedge_info["ask"] * qty + h_fee) * s_rate, 2)
+            wing_width_inr = abs(hedge_info["strike"] - float(row["strike"])) * qty * s_rate
+            margin_locked_inr = round(min(margin_locked_inr, max(wing_width_inr, 500.0)), 2)
+
+        if buy_cost_inr > self.delta_cash_inr or (margin_locked_inr + hedge_cost_inr) > self.shark_cash_inr:
             return None
 
         self.delta_cash_inr = round(self.delta_cash_inr - buy_cost_inr, 2)
-        self.shark_cash_inr = round(self.shark_cash_inr - margin_locked_inr, 2)
+        self.shark_cash_inr = round(self.shark_cash_inr - margin_locked_inr - hedge_cost_inr, 2)
 
         cur_d_bid = float(row.get("delta_bid") if row.get("delta_bid") is not None else buy_price)
         cur_b_ask = float(row.get("bybit_ask") if row.get("bybit_ask") is not None else sell_price)
         cur_d_mark = float(row.get("delta_mark") or cur_d_bid or buy_price)
         cur_b_mark = float(row.get("bybit_mark") or cur_b_ask or sell_price)
+
+        traded_inr = round(buy_cost_inr + margin_locked_inr + hedge_cost_inr, 2)
+        traded_usd = round((buy_cost_inr / d_rate) + ((margin_locked_inr + hedge_cost_inr) / s_rate), 2)
 
         pos: Dict[str, Any] = {
             "id": str(uuid.uuid4())[:8],
@@ -751,60 +845,59 @@ class PaperTradingEngine:
             "type": row["type"],
             "strike": float(row["strike"]),
             "expiry": row["expiry"],
-            "qty": qty,
+            "qty": round(qty, 2),
             "delta_lots": int(round(qty * delta_multiplier(row["asset"]))),
             "cs_lots": int(round((qty * delta_multiplier(row["asset"])) / 10.0)),
-            "spot_usd": spot_usd,
-            "entry_buy_usd": buy_price,
-            "entry_sell_usd": sell_price,
+            "spot_entry": spot_val,
+            "entry_buy_usd": round(buy_price, 2),
+            "entry_sell_usd": round(sell_price, 2),
             "expected_profit_usd": breakdown["net_profit_usd"],
             "expected_profit_inr": breakdown["net_profit_inr"],
             "fx_bonus_inr": breakdown["fx_bonus_inr"],
-            "return_pct_entry": row["return_pct"],
+            "return_pct_entry": row.get("return_pct", 0.0),
             "liquidity_tier": row.get("liquidity_tier", "MODERATE"),
             "bottleneck_units": row.get("bottleneck_units", qty),
             "delta_rate": d_rate,
             "shark_rate": s_rate,
-            "delta_notional_pct": d_not,
-            "delta_cap_pct": d_cap,
-            "shark_notional_pct": s_not,
-            "shark_cap_pct": s_cap,
-            "gst_pct": gst,
-            "entry_fee_delta_usd": breakdown["fee_delta_usd"],
-            "entry_fee_shark_usd": breakdown["fee_shark_usd"],
+            "fee_per_leg_usd": fee_ovr,
+            "fee_delta_entry_usd": breakdown["fee_delta_usd"],
+            "fee_shark_entry_usd": breakdown["fee_shark_usd"],
             "entry_fees_usd": breakdown["total_fees_usd"],
             "entry_fees_inr": breakdown["total_fees_inr"],
             "buy_cost_inr": buy_cost_inr,
             "sell_credit_inr": sell_credit_inr,
             "margin_locked_inr": margin_locked_inr,
-            "traded_amount_inr": traded_amount_inr,
-            "traded_amount_usd": traded_amount_usd,
+            "traded_amount_inr": traded_inr,
+            "traded_amount_usd": traded_usd,
+            "hedge_strike": hedge_info["strike"] if hedge_info else None,
+            "hedge_entry_usd": hedge_info["ask"] if hedge_info else 0.0,
+            "hedge_cur_bid": hedge_info["bid"] if hedge_info else 0.0,
+            "hedge_cost_inr": hedge_cost_inr,
+            "shark_settled": False,
+            "shark_exit_usd": 0.0,
+            "shark_exit_fee_usd": 0.0,
+            "shark_realized_inr": 0.0,
+            "shark_realized_usd": 0.0,
             "current_delta_bid": cur_d_bid,
             "current_bybit_ask": cur_b_ask,
             "current_delta_mark": cur_d_mark,
             "current_bybit_mark": cur_b_mark,
-            "shark_decayed": False,
-            "shark_exit_usd": None,
-            "shark_exit_fee_usd": 0.0,
-            "shark_realized_inr": 0.0,
-            "shark_realized_usd": 0.0,
-            "status_note": "OPEN (BOTH LEGS)",
             "unrealized_inr": 0.0,
             "unrealized_usd": 0.0,
             "roi_pct": 0.0,
-            "alt_unrealized_inr": 0.0,
-            "alt_unrealized_usd": 0.0,
-            "alt_roi_pct": 0.0,
-            "max_profit_inr": 0.0,
-            "max_loss_inr": 0.0,
             "pnl_history": [],
         }
-        self._apply_active_mtm_locked(pos)
+        self._refresh_position_mtm_locked(pos)
         pos["pnl_history"].append({
-            "t": now_ist_str(),
-            "u": pos["unrealized_inr"],
-            "d": round(cur_d_mark, 2),
-            "s": round(cur_b_mark, 2),
+            "t": ist_hhmm_str(),
+            "inr": pos["unrealized_inr"],
+            "usd": pos["unrealized_usd"],
+            "mark_inr": pos["mark_unrealized_inr"],
+            "worst_inr": pos["worst_unrealized_inr"],
+            "d_bid": round(cur_d_bid, 2),
+            "b_ask": round(cur_b_ask, 2),
+            "d_mark": round(cur_d_mark, 2),
+            "b_mark": round(cur_b_mark, 2),
         })
         self.open_positions.append(pos)
         self._save_ledger_locked(force=True)
@@ -813,35 +906,52 @@ class PaperTradingEngine:
     def open_manual_trade(self, row: Dict[str, Any], qty: Optional[float] = None) -> Tuple[Optional[Dict[str, Any]], str]:
         with self.lock:
             use_qty = float(qty) if (qty is not None and float(qty) > 0) else float(row.get("suggested_qty") or 0.0)
-            if use_qty <= 0:
-                return None, "Insufficient liquidity or capital for minimum trade size."
+            eff_min = asset_min_qty(row.get("asset", "BTC"), float(self.config.get("min_qty", 0.01)))
+            if use_qty < eff_min:
+                return None, f"Minimum lot size for {row.get('asset', 'asset')} is {eff_min} (or insufficient liquidity/cap)."
             pos = self._open_trade_locked(row, use_qty, source_mode="MANUAL")
             if pos is None:
-                return None, "Insufficient virtual cash/margin on Delta or CoinSwitch/Shark."
+                return None, "Insufficient virtual cash/margin on Delta or CoinSwitch/Shark (or negative net profit after fees)."
             return pos, "OK"
 
-    def _settle_shark_leg_130pm_locked(self, pos: Dict[str, Any], intrinsic_usd: float, spot_usd: float) -> None:
-        if pos.get("shark_decayed"):
+    def _settle_shark_leg_locked(self, pos: Dict[str, Any], intrinsic_usd: float, spot_usd: float) -> None:
+        if pos.get("shark_settled"):
             return
-        qty = float(pos["qty"])
-        s_rate = float(pos["shark_rate"])
-        s_not = float(pos.get("shark_notional_pct", self.config["shark_notional_pct"]))
-        s_cap = float(pos.get("shark_cap_pct", self.config["shark_cap_pct"]))
-        gst = float(pos.get("gst_pct", self.config["gst_pct"]))
+        qty = pos["qty"]
+        s_rate = pos["shark_rate"]
+        fee_ovr = pos["fee_per_leg_usd"]
 
-        # ₹0 exit fee ONLY when OTM (intrinsic == 0); ITM charges settlement fee
-        shark_exit_fee_usd = calc_exchange_fee_usd(qty, spot_usd, intrinsic_usd, s_not, s_cap, gst) if intrinsic_usd > 0 else 0.0
-        shark_buyback_inr = (intrinsic_usd * qty * s_rate) + (shark_exit_fee_usd * s_rate)
+        # ₹0 exit fee if OTM (intrinsic == 0), real ITM settlement fee if intrinsic > 0
+        shark_exit_fee_usd = compute_exchange_fee_usd("SHARK", qty, intrinsic_usd, spot_usd, fee_ovr) if intrinsic_usd > 0 else 0.0
+        shark_buyback_inr = (intrinsic_usd * qty + shark_exit_fee_usd) * s_rate
 
-        self.shark_cash_inr = round(self.shark_cash_inr + float(pos["margin_locked_inr"]) + float(pos["sell_credit_inr"]) - shark_buyback_inr, 2)
-        pos["shark_decayed"] = True
+        # Hedge wing settlement if active
+        hedge_payout_inr = 0.0
+        hedge_payout_usd = 0.0
+        if pos.get("hedge_strike"):
+            if pos["type"] == "CALL":
+                h_int = max(0.0, spot_usd - float(pos["hedge_strike"]))
+            else:
+                h_int = max(0.0, float(pos["hedge_strike"]) - spot_usd)
+            h_fee = compute_exchange_fee_usd("SHARK", qty, h_int, spot_usd, fee_ovr) if h_int > 0 else 0.0
+            hedge_payout_usd = (h_int * qty) - h_fee
+            hedge_payout_inr = hedge_payout_usd * s_rate
+
+        # Unlock short margin + settle Shark leg cash
+        self.shark_cash_inr = round(
+            self.shark_cash_inr + pos["margin_locked_inr"] + pos["sell_credit_inr"] - shark_buyback_inr + hedge_payout_inr,
+            2,
+        )
+        pos["shark_settled"] = True
         pos["shark_exit_usd"] = round(intrinsic_usd, 2)
         pos["shark_exit_fee_usd"] = round(shark_exit_fee_usd, 4)
-        pos["shark_realized_inr"] = round(float(pos["sell_credit_inr"]) - shark_buyback_inr, 2)
-        pos["shark_realized_usd"] = round((float(pos["entry_sell_usd"]) - intrinsic_usd) * qty - float(pos.get("entry_fee_shark_usd", 0.0)) - shark_exit_fee_usd, 2)
-        pos["margin_locked_inr"] = 0.0
-        pos["status_note"] = "1:30PM DECAYED -> WAITING DELTA 5:30PM"
-        self._dirty = True
+        pos["shark_realized_inr"] = round(pos["sell_credit_inr"] - shark_buyback_inr + hedge_payout_inr - pos.get("hedge_cost_inr", 0.0), 2)
+        pos["shark_realized_usd"] = round(
+            (pos["entry_sell_usd"] - intrinsic_usd) * qty - pos.get("fee_shark_entry_usd", 0.0) - shark_exit_fee_usd + hedge_payout_usd - (pos.get("hedge_entry_usd", 0.0) * qty),
+            2,
+        )
+        self._refresh_position_mtm_locked(pos)
+        self._save_ledger_locked(force=True)
 
     def _close_position_locked(
         self,
@@ -849,44 +959,47 @@ class PaperTradingEngine:
         delta_exit_usd: float,
         shark_exit_usd: float,
         reason: str,
-        charge_delta_fee: bool = True,
-        charge_shark_fee: bool = True,
+        spot_usd: float = 0.0,
+        is_auto_decay: bool = False,
     ) -> Dict[str, Any]:
-        qty = float(pos["qty"])
-        d_rate = float(pos["delta_rate"])
-        s_rate = float(pos["shark_rate"])
-        spot = float(pos.get("spot_usd") or 0.0)
-        d_not = float(pos.get("delta_notional_pct", self.config["delta_notional_pct"]))
-        d_cap = float(pos.get("delta_cap_pct", self.config["delta_cap_pct"]))
-        s_not = float(pos.get("shark_notional_pct", self.config["shark_notional_pct"]))
-        s_cap = float(pos.get("shark_cap_pct", self.config["shark_cap_pct"]))
-        gst = float(pos.get("gst_pct", self.config["gst_pct"]))
+        qty = pos["qty"]
+        d_rate = pos["delta_rate"]
+        s_rate = pos["shark_rate"]
+        fee_ovr = pos["fee_per_leg_usd"]
 
-        delta_exit_fee_usd = calc_exchange_fee_usd(qty, spot, delta_exit_usd, d_not, d_cap, gst) if (charge_delta_fee and delta_exit_usd > 0) else 0.0
-        delta_proceeds_inr = (delta_exit_usd * qty * d_rate) - (delta_exit_fee_usd * d_rate)
-        self.delta_cash_inr = round(self.delta_cash_inr + delta_proceeds_inr, 2)
-        delta_pnl_inr = delta_proceeds_inr - float(pos["buy_cost_inr"])
-        delta_pnl_usd = (delta_exit_usd - float(pos["entry_buy_usd"])) * qty - float(pos.get("entry_fee_delta_usd", 0.0)) - delta_exit_fee_usd
-
-        if pos.get("shark_decayed"):
-            final_shark_exit = float(pos.get("shark_exit_usd") or 0.0)
-            shark_exit_fee_usd = float(pos.get("shark_exit_fee_usd") or 0.0)
-            shark_pnl_inr = float(pos.get("shark_realized_inr") or 0.0)
-            shark_pnl_usd = float(pos.get("shark_realized_usd") or 0.0)
+        if is_auto_decay:
+            # Delta auto-decay at 5:30 PM IST: ₹0 fee if OTM, real ITM settlement fee if intrinsic > 0
+            delta_exit_fee_usd = compute_exchange_fee_usd("DELTA", qty, delta_exit_usd, spot_usd, fee_ovr) if delta_exit_usd > 0 else 0.0
         else:
-            final_shark_exit = shark_exit_usd
-            shark_exit_fee_usd = calc_exchange_fee_usd(qty, spot, shark_exit_usd, s_not, s_cap, gst) if (charge_shark_fee and shark_exit_usd > 0) else 0.0
-            shark_buyback_inr = (shark_exit_usd * qty * s_rate) + (shark_exit_fee_usd * s_rate)
-            self.shark_cash_inr = round(self.shark_cash_inr + float(pos["margin_locked_inr"]) + float(pos["sell_credit_inr"]) - shark_buyback_inr, 2)
-            shark_pnl_inr = float(pos["sell_credit_inr"]) - shark_buyback_inr
-            shark_pnl_usd = (float(pos["entry_sell_usd"]) - shark_exit_usd) * qty - float(pos.get("entry_fee_shark_usd", 0.0)) - shark_exit_fee_usd
+            delta_exit_fee_usd = compute_exchange_fee_usd("DELTA", qty, delta_exit_usd, spot_usd, fee_ovr) if delta_exit_usd > 0 else 0.0
+
+        delta_proceeds_inr = (delta_exit_usd * qty - delta_exit_fee_usd) * d_rate
+        self.delta_cash_inr = round(self.delta_cash_inr + delta_proceeds_inr, 2)
+        delta_pnl_inr = delta_proceeds_inr - pos["buy_cost_inr"]
+        delta_pnl_usd = (delta_exit_usd - pos["entry_buy_usd"]) * qty - pos.get("fee_delta_entry_usd", 0.0) - delta_exit_fee_usd
+
+        if pos.get("shark_settled"):
+            shark_exit_usd = pos["shark_exit_usd"]
+            shark_exit_fee_usd = pos.get("shark_exit_fee_usd", 0.0)
+            shark_pnl_inr = pos["shark_realized_inr"]
+            shark_pnl_usd = pos["shark_realized_usd"]
+        else:
+            if is_auto_decay:
+                shark_exit_fee_usd = compute_exchange_fee_usd("SHARK", qty, shark_exit_usd, spot_usd, fee_ovr) if shark_exit_usd > 0 else 0.0
+            else:
+                shark_exit_fee_usd = compute_exchange_fee_usd("SHARK", qty, shark_exit_usd, spot_usd, fee_ovr) if shark_exit_usd > 0 else 0.0
+            shark_buyback_inr = (shark_exit_usd * qty + shark_exit_fee_usd) * s_rate
+            self.shark_cash_inr = round(
+                self.shark_cash_inr + pos["margin_locked_inr"] + pos["sell_credit_inr"] - shark_buyback_inr, 2
+            )
+            shark_pnl_inr = pos["sell_credit_inr"] - shark_buyback_inr - pos.get("hedge_cost_inr", 0.0)
+            shark_pnl_usd = (pos["entry_sell_usd"] - shark_exit_usd) * qty - pos.get("fee_shark_entry_usd", 0.0) - shark_exit_fee_usd
 
         realized_inr = round(delta_pnl_inr + shark_pnl_inr, 2)
         realized_usd = round(delta_pnl_usd + shark_pnl_usd, 2)
-        total_fees_usd = round(float(pos["entry_fees_usd"]) + delta_exit_fee_usd + shark_exit_fee_usd, 2)
-        traded_inr = float(pos.get("traded_amount_inr") or 1.0)
-        traded_usd = float(pos.get("traded_amount_usd") or 1.0)
-        roi_pct = round((realized_inr / traded_inr) * 100.0, 2) if traded_inr > 0 else 0.0
+        total_fees_usd = round(pos["entry_fees_usd"] + delta_exit_fee_usd + shark_exit_fee_usd, 4)
+        traded_inr = pos.get("traded_amount_inr") or (pos["buy_cost_inr"] + pos["margin_locked_inr"])
+        roi_pct = round((realized_inr / traded_inr * 100.0), 2) if traded_inr > 0 else 0.0
 
         closed = {
             "id": pos["id"],
@@ -902,18 +1015,18 @@ class PaperTradingEngine:
             "entry_buy_usd": pos["entry_buy_usd"],
             "entry_sell_usd": pos["entry_sell_usd"],
             "exit_delta_usd": round(delta_exit_usd, 2),
-            "exit_shark_usd": round(final_shark_exit, 2),
+            "exit_shark_usd": round(shark_exit_usd, 2),
             "total_fees_usd": total_fees_usd,
-            "buy_cost_inr": pos["buy_cost_inr"],
-            "margin_locked_inr": pos.get("traded_amount_inr", 0.0) - pos["buy_cost_inr"],
             "traded_amount_inr": traded_inr,
-            "traded_amount_usd": traded_usd,
-            "roi_pct": roi_pct,
+            "traded_amount_usd": pos.get("traded_amount_usd", 0.0),
+            "buy_cost_inr": pos["buy_cost_inr"],
+            "margin_locked_inr": pos["margin_locked_inr"],
             "realized_usd": realized_usd,
             "realized_inr": realized_inr,
+            "roi_pct": roi_pct,
             "max_profit_inr": pos.get("max_profit_inr", realized_inr),
-            "max_loss_inr": pos.get("max_loss_inr", realized_inr),
-            "pnl_history": pos.get("pnl_history", []),
+            "max_drawdown_inr": pos.get("max_drawdown_inr", realized_inr),
+            "pnl_history": pos.get("pnl_history", [])[-2000:],
         }
         self.closed_trades.insert(0, closed)
         self._save_ledger_locked(force=True)
@@ -926,47 +1039,49 @@ class PaperTradingEngine:
                     self.open_positions.pop(idx)
                     return self._close_position_locked(
                         pos,
-                        delta_exit_usd=float(pos.get("current_delta_bid", pos["entry_buy_usd"])),
-                        shark_exit_usd=float(pos.get("current_bybit_ask", pos["entry_sell_usd"])),
+                        delta_exit_usd=float(pos.get("current_delta_bid", 0.0)),
+                        shark_exit_usd=float(pos.get("current_bybit_ask", 0.0)),
                         reason="MANUAL_CLOSE",
-                        charge_delta_fee=True,
-                        charge_shark_fee=True,
+                        spot_usd=float(pos.get("spot_entry", 0.0)),
+                        is_auto_decay=False,
                     )
             return None
 
     def get_trade_history(self, trade_id: str) -> Optional[Dict[str, Any]]:
         with self.lock:
-            for pos in self.open_positions:
-                if pos["id"] == trade_id:
+            for p in self.open_positions:
+                if p["id"] == trade_id:
                     return {
-                        "id": pos["id"],
-                        "asset": pos["asset"],
-                        "type": pos["type"],
-                        "strike": pos["strike"],
-                        "expiry": pos["expiry"],
-                        "opened_at": pos["opened_at"],
-                        "traded_amount_inr": pos.get("traded_amount_inr", 0.0),
-                        "buy_cost_inr": pos.get("buy_cost_inr", 0.0),
-                        "margin_locked_inr": pos.get("margin_locked_inr", 0.0),
-                        "max_profit_inr": pos.get("max_profit_inr", 0.0),
-                        "max_loss_inr": pos.get("max_loss_inr", 0.0),
-                        "pnl_history": list(pos.get("pnl_history", [])),
+                        "id": p["id"],
+                        "asset": p["asset"],
+                        "type": p["type"],
+                        "strike": p["strike"],
+                        "expiry": p["expiry"],
+                        "qty": p["qty"],
+                        "traded_amount_inr": p.get("traded_amount_inr", 0.0),
+                        "traded_amount_usd": p.get("traded_amount_usd", 0.0),
+                        "buy_cost_inr": p.get("buy_cost_inr", 0.0),
+                        "margin_locked_inr": p.get("margin_locked_inr", 0.0),
+                        "max_profit_inr": p.get("max_profit_inr", 0.0),
+                        "max_drawdown_inr": p.get("max_drawdown_inr", 0.0),
+                        "pnl_history": list(p.get("pnl_history", [])),
                     }
-            for tr in self.closed_trades:
-                if tr["id"] == trade_id:
+            for t in self.closed_trades:
+                if t["id"] == trade_id:
                     return {
-                        "id": tr["id"],
-                        "asset": tr["asset"],
-                        "type": tr["type"],
-                        "strike": tr["strike"],
-                        "expiry": tr["expiry"],
-                        "opened_at": tr["opened_at"],
-                        "traded_amount_inr": tr.get("traded_amount_inr", 0.0),
-                        "buy_cost_inr": tr.get("buy_cost_inr", 0.0),
-                        "margin_locked_inr": tr.get("margin_locked_inr", 0.0),
-                        "max_profit_inr": tr.get("max_profit_inr", 0.0),
-                        "max_loss_inr": tr.get("max_loss_inr", 0.0),
-                        "pnl_history": list(tr.get("pnl_history", [])),
+                        "id": t["id"],
+                        "asset": t["asset"],
+                        "type": t["type"],
+                        "strike": t["strike"],
+                        "expiry": t["expiry"],
+                        "qty": t["qty"],
+                        "traded_amount_inr": t.get("traded_amount_inr", 0.0),
+                        "traded_amount_usd": t.get("traded_amount_usd", 0.0),
+                        "buy_cost_inr": t.get("buy_cost_inr", 0.0),
+                        "margin_locked_inr": t.get("margin_locked_inr", 0.0),
+                        "max_profit_inr": t.get("max_profit_inr", 0.0),
+                        "max_drawdown_inr": t.get("max_drawdown_inr", 0.0),
+                        "pnl_history": list(t.get("pnl_history", [])),
                     }
             return None
 
@@ -976,7 +1091,6 @@ class PaperTradingEngine:
         bybit_map: Dict[Tuple[str, str, str, float], Dict[str, Any]],
     ) -> None:
         now_utc = datetime.now(timezone.utc)
-        now_ist = now_ist_str()
         with self.lock:
             remaining: List[Dict[str, Any]] = []
             for pos in self.open_positions:
@@ -985,60 +1099,71 @@ class PaperTradingEngine:
                 d_quote = delta_map.get(key)
                 b_quote = bybit_map.get(key)
 
-                if d_quote is not None:
-                    pos["current_delta_bid"] = max(0.0, float(d_quote["bid"]))
-                    if float(d_quote.get("mark") or 0.0) > 0:
-                        pos["current_delta_mark"] = float(d_quote["mark"])
-                if b_quote is not None:
-                    if float(b_quote.get("ask") or 0.0) > 0:
-                        pos["current_bybit_ask"] = float(b_quote["ask"])
-                    if float(b_quote.get("mark") or 0.0) > 0:
-                        pos["current_bybit_mark"] = float(b_quote["mark"])
+                # Frozen $0 bid fix: update even when bid == 0.0 if quote exists
+                cur_d_bid = d_quote["bid"] if (d_quote is not None and d_quote["bid"] >= 0) else pos["current_delta_bid"]
+                cur_d_mark = d_quote["mark"] if (d_quote is not None and d_quote["mark"] > 0) else pos.get("current_delta_mark", cur_d_bid)
+                cur_b_ask = b_quote["ask"] if (b_quote is not None and b_quote["ask"] > 0) else pos["current_bybit_ask"]
+                cur_b_mark = b_quote["mark"] if (b_quote is not None and b_quote["mark"] >= 0) else pos.get("current_bybit_mark", cur_b_ask)
 
-                live_spot = float((b_quote or d_quote or {}).get("spot") or 0.0)
-                if live_spot > 0:
-                    pos["spot_usd"] = live_spot
+                pos["current_delta_bid"] = cur_d_bid
+                pos["current_delta_mark"] = cur_d_mark
+                pos["current_bybit_ask"] = cur_b_ask
+                pos["current_bybit_mark"] = cur_b_mark
 
-                expiry_130pm_utc = datetime.strptime(pos["expiry"], "%Y-%m-%d").replace(hour=8, minute=0, tzinfo=timezone.utc)
-                expiry_530pm_utc = datetime.strptime(pos["expiry"], "%Y-%m-%d").replace(hour=12, minute=0, tzinfo=timezone.utc)
+                if pos.get("hedge_strike"):
+                    h_key = (pos["asset"], opt_code, pos["expiry"], float(pos["hedge_strike"]))
+                    h_q = bybit_map.get(h_key)
+                    if h_q is not None and h_q["bid"] >= 0:
+                        pos["hedge_cur_bid"] = h_q["bid"]
 
-                # Guard: never settle at expiry if live_spot == 0
-                if now_utc >= expiry_130pm_utc and not pos.get("shark_decayed") and live_spot > 0:
-                    intrinsic = max(0.0, live_spot - float(pos["strike"])) if pos["type"] == "CALL" else max(0.0, float(pos["strike"]) - live_spot)
-                    self._settle_shark_leg_130pm_locked(pos, intrinsic, live_spot)
+                live_spot = (b_quote or {}).get("spot") or (d_quote or {}).get("spot") or 0.0
 
-                if now_utc >= expiry_530pm_utc and live_spot > 0:
-                    intrinsic = max(0.0, live_spot - float(pos["strike"])) if pos["type"] == "CALL" else max(0.0, float(pos["strike"]) - live_spot)
+                # Two-stage Auto-Decay: 1:30 PM IST (08:00 UTC) Shark, 5:30 PM IST (12:00 UTC) Delta
+                shark_exp_dt = datetime.strptime(pos["expiry"], "%Y-%m-%d").replace(hour=8, minute=0, tzinfo=timezone.utc)
+                delta_exp_dt = datetime.strptime(pos["expiry"], "%Y-%m-%d").replace(hour=12, minute=0, tzinfo=timezone.utc)
+
+                if now_utc >= shark_exp_dt and not pos.get("shark_settled") and live_spot > 0:
+                    s_int = max(0.0, live_spot - pos["strike"]) if pos["type"] == "CALL" else max(0.0, pos["strike"] - live_spot)
+                    self._settle_shark_leg_locked(pos, s_int, live_spot)
+
+                if now_utc >= delta_exp_dt and live_spot > 0:
+                    d_int = max(0.0, live_spot - pos["strike"]) if pos["type"] == "CALL" else max(0.0, pos["strike"] - live_spot)
                     self._close_position_locked(
                         pos,
-                        delta_exit_usd=intrinsic,
-                        shark_exit_usd=float(pos.get("shark_exit_usd") or intrinsic),
+                        delta_exit_usd=d_int,
+                        shark_exit_usd=pos.get("shark_exit_usd", 0.0),
                         reason="AUTO_DECAY_1:30PM_&_5:30PM_IST",
-                        charge_delta_fee=(intrinsic > 0),
-                        charge_shark_fee=(intrinsic > 0),
+                        spot_usd=live_spot,
+                        is_auto_decay=True,
                     )
                     continue
 
-                self._apply_active_mtm_locked(pos)
+                self._refresh_position_mtm_locked(pos)
                 hist = pos.setdefault("pnl_history", [])
-                if not hist or hist[-1]["t"] != now_ist:
-                    hist.append({
-                        "t": now_ist,
-                        "u": pos["unrealized_inr"],
-                        "d": round(float(pos.get("current_delta_mark") or pos["current_delta_bid"]), 2),
-                        "s": round(float(pos.get("current_bybit_mark") or pos["current_bybit_ask"]), 2),
-                    })
-                    if len(hist) > 2000:
-                        del hist[0]
-                    self._dirty = True
+                hist.append({
+                    "t": ist_hhmm_str(),
+                    "inr": pos["unrealized_inr"],
+                    "usd": pos["unrealized_usd"],
+                    "mark_inr": pos["mark_unrealized_inr"],
+                    "worst_inr": pos["worst_unrealized_inr"],
+                    "d_bid": round(cur_d_bid, 2),
+                    "b_ask": round(cur_b_ask, 2),
+                    "d_mark": round(cur_d_mark, 2),
+                    "b_mark": round(cur_b_mark, 2),
+                })
+                if len(hist) > 2000:
+                    del hist[0]
                 remaining.append(pos)
 
             self.open_positions = remaining
 
             if self.algo_enabled and len(self.open_positions) < int(self.config["max_open_trades"]):
                 open_keys = {(p["asset"], p["type"], p["expiry"], float(p["strike"])) for p in self.open_positions}
-                locked_inr = sum(float(p["buy_cost_inr"]) + float(p["margin_locked_inr"]) for p in self.open_positions)
-                total_cap = self.delta_cash_inr + self.shark_cash_inr + locked_inr
+                locked_cap = sum(
+                    p["buy_cost_inr"] + (0.0 if p.get("shark_settled") else p["margin_locked_inr"]) + p.get("hedge_cost_inr", 0.0)
+                    for p in self.open_positions
+                )
+                total_cap = self.delta_cash_inr + self.shark_cash_inr + locked_cap
                 max_trade_inr = total_cap * (float(self.config["max_alloc_pct"]) / 100.0)
 
                 candidates = compute_arbitrage_rows(
@@ -1049,18 +1174,14 @@ class PaperTradingEngine:
                     option_type="ALL",
                     direction="SELL_COINSWITCH_BUY_DELTA",
                     only_liquid=True,
-                    roi_basis="VIDEO",
                     liquidity_usage_pct=float(self.config["liquidity_usage_pct"]),
                     min_qty=float(self.config["min_qty"]),
                     max_trade_inr=max_trade_inr,
                     delta_rate=float(self.config["delta_rate"]),
                     shark_rate=float(self.config["shark_rate"]),
-                    delta_notional_pct=float(self.config["delta_notional_pct"]),
-                    delta_cap_pct=float(self.config["delta_cap_pct"]),
-                    shark_notional_pct=float(self.config["shark_notional_pct"]),
-                    shark_cap_pct=float(self.config["shark_cap_pct"]),
-                    gst_pct=float(self.config["gst_pct"]),
-                    short_margin_pct=float(self.config["short_margin_pct"]),
+                    short_margin_pct=float(self.config.get("short_margin_pct", 10.0)),
+                    fee_override_usd=float(self.config["fee_per_leg_usd"]),
+                    roi_basis="VIDEO",
                 )
 
                 for row in candidates:
@@ -1069,8 +1190,8 @@ class PaperTradingEngine:
                     r_key = (row["asset"], row["type"], row["expiry"], float(row["strike"]))
                     if r_key in open_keys:
                         continue
-                    if row["suggested_qty"] >= asset_min_order_qty(row["asset"], float(self.config["min_qty"])):
-                        opened = self._open_trade_locked(row, row["suggested_qty"], source_mode="AUTO")
+                    if row["suggested_qty"] >= row.get("eff_min_qty", 0.01):
+                        opened = self._open_trade_locked(row, row["suggested_qty"], source_mode="AUTO", bybit_map=bybit_map)
                         if opened:
                             open_keys.add(r_key)
 
@@ -1080,39 +1201,34 @@ class PaperTradingEngine:
         with self.lock:
             d_rate = float(self.config["delta_rate"])
             s_rate = float(self.config["shark_rate"])
-            locked_inr = sum(float(p["buy_cost_inr"]) + float(p["margin_locked_inr"]) for p in self.open_positions)
-            unrealized_inr = sum(float(p["unrealized_inr"]) for p in self.open_positions)
-            unrealized_usd = sum(float(p["unrealized_usd"]) for p in self.open_positions)
-            realized_inr = sum(float(t["realized_inr"]) for t in self.closed_trades)
-            realized_usd = sum(float(t["realized_usd"]) for t in self.closed_trades)
+            delta_locked = sum(p["buy_cost_inr"] for p in self.open_positions)
+            shark_locked = sum((0.0 if p.get("shark_settled") else p["margin_locked_inr"]) + p.get("hedge_cost_inr", 0.0) for p in self.open_positions)
+            locked_inr = delta_locked + shark_locked
+            unrealized_inr = sum(p["unrealized_inr"] for p in self.open_positions)
+            unrealized_usd = sum(p["unrealized_usd"] for p in self.open_positions)
+            realized_inr = sum(t["realized_inr"] for t in self.closed_trades)
+            realized_usd = sum(t["realized_usd"] for t in self.closed_trades)
             equity_inr = self.delta_cash_inr + self.shark_cash_inr + locked_inr + unrealized_inr
 
-            # Exact currency-separated USD equity (no average FX rate distortion)
-            delta_locked_inr = sum(float(p["buy_cost_inr"]) for p in self.open_positions)
-            shark_locked_inr = sum(float(p["margin_locked_inr"]) for p in self.open_positions)
-            equity_usd = (
-                (self.delta_cash_inr + delta_locked_inr) / d_rate
-                + (self.shark_cash_inr + shark_locked_inr) / s_rate
-                + unrealized_usd
-            )
+            # Exact currency-separated equity_usd
+            equity_usd = (self.delta_cash_inr + delta_locked) / d_rate + (self.shark_cash_inr + shark_locked) / s_rate + unrealized_usd
 
-            # Strip pnl_history from routine tick snapshots (loaded on-demand via /api/paper/history/{id})
-            slim_open = []
+            # Lightweight open/closed lists (strip pnl_history for fast polling)
+            light_open = []
             for p in self.open_positions:
                 cp = {k: v for k, v in p.items() if k != "pnl_history"}
-                cp["history_count"] = len(p.get("pnl_history") or [])
-                slim_open.append(cp)
+                cp["history_count"] = len(p.get("pnl_history", []))
+                light_open.append(cp)
 
-            slim_closed = []
+            light_closed = []
             for t in self.closed_trades[:50]:
                 ct = {k: v for k, v in t.items() if k != "pnl_history"}
-                ct["history_count"] = len(t.get("pnl_history") or [])
-                slim_closed.append(ct)
+                ct["history_count"] = len(t.get("pnl_history", []))
+                light_closed.append(ct)
 
             return {
                 "algo_enabled": self.algo_enabled,
                 "starting_capital_inr": round(self.starting_capital_inr, 2),
-                "starting_capital_usd": round((self.starting_capital_inr / 2.0 / d_rate) + (self.starting_capital_inr / 2.0 / s_rate), 2),
                 "delta_cash_inr": round(self.delta_cash_inr, 2),
                 "delta_cash_usd": round(self.delta_cash_inr / d_rate, 2),
                 "shark_cash_inr": round(self.shark_cash_inr, 2),
@@ -1124,78 +1240,80 @@ class PaperTradingEngine:
                 "unrealized_pnl_inr": round(unrealized_inr, 2),
                 "unrealized_pnl_usd": round(unrealized_usd, 2),
                 "config": dict(self.config),
-                "open_positions": slim_open,
-                "closed_trades": slim_closed,
+                "open_positions": light_open,
+                "closed_trades": light_closed,
             }
 
 
 PAPER_ENGINE = PaperTradingEngine()
 
-_CACHE_LOCK = threading.Lock()
-_FETCH_LOCK = threading.Lock()
+_MARKET_CACHE_LOCK = threading.Lock()
 _MARKET_CACHE: Dict[str, Any] = {
     "ts": 0.0,
     "delta_map": {},
     "bybit_map": {},
     "errors": [],
-    "timestamp_ist": "",
+    "fetch_ms": 0,
 }
-CACHE_TTL_SEC = 2.0
 
 
-def _get_cached_market_data(force_refresh: bool = False) -> Tuple[Dict[Any, Any], Dict[Any, Any], List[str], str, bool]:
+def _get_market_snapshot(force_refresh: bool = False) -> Tuple[Dict[Any, Any], Dict[Any, Any], List[str], int, bool]:
     now = time.time()
-    with _CACHE_LOCK:
-        if not force_refresh and _MARKET_CACHE["ts"] > 0 and (now - _MARKET_CACHE["ts"]) < CACHE_TTL_SEC:
+    with _MARKET_CACHE_LOCK:
+        if not force_refresh and _MARKET_CACHE["ts"] > 0 and (now - _MARKET_CACHE["ts"]) < 2.0:
             return (
                 _MARKET_CACHE["delta_map"],
                 _MARKET_CACHE["bybit_map"],
                 list(_MARKET_CACHE["errors"]),
-                _MARKET_CACHE["timestamp_ist"],
+                int(_MARKET_CACHE["fetch_ms"]),
                 True,
             )
 
-    with _FETCH_LOCK:
-        now = time.time()
-        with _CACHE_LOCK:
-            if not force_refresh and _MARKET_CACHE["ts"] > 0 and (now - _MARKET_CACHE["ts"]) < CACHE_TTL_SEC:
-                return (
-                    _MARKET_CACHE["delta_map"],
-                    _MARKET_CACHE["bybit_map"],
-                    list(_MARKET_CACHE["errors"]),
-                    _MARKET_CACHE["timestamp_ist"],
-                    True,
-                )
+    started = time.time()
+    errors: List[str] = []
+    delta_map: Dict[Tuple[str, str, str, float], Dict[str, Any]] = {}
+    bybit_map: Dict[Tuple[str, str, str, float], Dict[str, Any]] = {}
 
-        errors: List[str] = []
-        delta_map: Dict[Tuple[str, str, str, float], Dict[str, Any]] = {}
-        bybit_map: Dict[Tuple[str, str, str, float], Dict[str, Any]] = {}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fut_delta = pool.submit(fetch_delta_options, SUPPORTED_ASSETS)
+        fut_bybit = pool.submit(fetch_bybit_options, SUPPORTED_ASSETS)
+        try:
+            delta_map = fut_delta.result()
+        except Exception as exc:
+            errors.append(f"Delta API error: {exc}")
+        try:
+            bybit_map, bybit_warnings = fut_bybit.result()
+            errors.extend(bybit_warnings)
+        except Exception as exc:
+            errors.append(f"Bybit API error: {exc}")
 
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            fut_delta = pool.submit(fetch_delta_options, SUPPORTED_ASSETS)
-            fut_bybit = pool.submit(fetch_bybit_options, SUPPORTED_ASSETS)
-            try:
-                delta_map = fut_delta.result()
-            except Exception as exc:
-                errors.append(f"Delta API error: {exc}")
-            try:
-                bybit_map, bybit_warnings = fut_bybit.result()
-                errors.extend(bybit_warnings)
-            except Exception as exc:
-                errors.append(f"Bybit API error: {exc}")
-
-        ts_ist = now_ist_str()
-        if delta_map or bybit_map:
-            PAPER_ENGINE.process_tick(delta_map, bybit_map)
-
-        with _CACHE_LOCK:
+    fetch_ms = round((time.time() - started) * 1000)
+    if delta_map or bybit_map:
+        PAPER_ENGINE.process_tick(delta_map, bybit_map)
+        with _MARKET_CACHE_LOCK:
             _MARKET_CACHE["ts"] = time.time()
             _MARKET_CACHE["delta_map"] = delta_map
             _MARKET_CACHE["bybit_map"] = bybit_map
             _MARKET_CACHE["errors"] = list(errors)
-            _MARKET_CACHE["timestamp_ist"] = ts_ist
+            _MARKET_CACHE["fetch_ms"] = fetch_ms
 
-        return delta_map, bybit_map, errors, ts_ist, False
+    return delta_map, bybit_map, errors, fetch_ms, False
+
+
+def _bg_worker() -> None:
+    while True:
+        try:
+            if PAPER_ENGINE.algo_enabled or PAPER_ENGINE.open_positions:
+                _get_market_snapshot(force_refresh=True)
+        except Exception:
+            pass
+        time.sleep(5.0)
+
+
+@app.on_event("startup")
+def _start_bg_thread() -> None:
+    t = threading.Thread(target=_bg_worker, daemon=True)
+    t.start()
 
 
 def _run_market_fetch(
@@ -1207,9 +1325,8 @@ def _run_market_fetch(
     roi_basis: str = "VIDEO",
     force_refresh: bool = False,
 ) -> Dict[str, Any]:
-    started = time.time()
-    delta_map, bybit_map, errors, ts_ist, cache_hit = _get_cached_market_data(force_refresh=force_refresh)
-
+    t0 = time.time()
+    delta_map, bybit_map, errors, fetch_ms, cached = _get_market_snapshot(force_refresh=force_refresh)
     snap = PAPER_ENGINE.snapshot()
     cfg = snap["config"]
     max_trade_inr = snap["equity_inr"] * (float(cfg["max_alloc_pct"]) / 100.0)
@@ -1222,25 +1339,20 @@ def _run_market_fetch(
         option_type=option_type.upper(),
         direction=direction,
         only_liquid=only_liquid,
-        roi_basis=roi_basis.upper(),
         liquidity_usage_pct=float(cfg["liquidity_usage_pct"]),
         min_qty=float(cfg["min_qty"]),
         max_trade_inr=max_trade_inr,
         delta_rate=float(cfg["delta_rate"]),
         shark_rate=float(cfg["shark_rate"]),
-        delta_notional_pct=float(cfg["delta_notional_pct"]),
-        delta_cap_pct=float(cfg["delta_cap_pct"]),
-        shark_notional_pct=float(cfg["shark_notional_pct"]),
-        shark_cap_pct=float(cfg["shark_cap_pct"]),
-        gst_pct=float(cfg["gst_pct"]),
-        short_margin_pct=float(cfg["short_margin_pct"]),
+        short_margin_pct=float(cfg.get("short_margin_pct", 10.0)),
+        fee_override_usd=float(cfg["fee_per_leg_usd"]),
+        roi_basis=roi_basis.upper(),
     )
 
     return {
-        "timestamp_ist": ts_ist or now_ist_str(),
-        "latency_ms": round((time.time() - started) * 1000),
-        "cache_hit": cache_hit,
-        "bybit_proxy_url": load_bybit_proxy_url(),
+        "timestamp_utc": now_ist_str(),
+        "latency_ms": round((time.time() - t0) * 1000) if cached else fetch_ms,
+        "cached": cached,
         "delta_contracts": len(delta_map),
         "bybit_contracts": len(bybit_map),
         "matched_opportunities": len(rows),
@@ -1250,35 +1362,15 @@ def _run_market_fetch(
     }
 
 
-def _background_paper_loop() -> None:
-    while True:
-        try:
-            if PAPER_ENGINE.algo_enabled or PAPER_ENGINE.open_positions:
-                _get_cached_market_data(force_refresh=False)
-        except Exception:
-            pass
-        time.sleep(3.0)
+@app.get("/api/proxy")
+def get_proxy_cfg() -> JSONResponse:
+    return JSONResponse({"bybit_proxy_url": load_bybit_proxy_url()})
 
 
-@app.on_event("startup")
-def _start_bg_thread() -> None:
-    t = threading.Thread(target=_background_paper_loop, daemon=True)
-    t.start()
-
-
-def _load_vault() -> Dict[str, Any]:
-    if os.path.exists(VAULT_FILE):
-        try:
-            with open(VAULT_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            pass
-    return {"pin": "1234", "delta_key": "", "delta_secret": "", "bybit_key": "", "bybit_secret": "", "live_enabled": False}
-
-
-def _save_vault(data: Dict[str, Any]) -> None:
-    with open(VAULT_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
+@app.post("/api/proxy")
+def set_proxy_cfg(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+    saved = save_bybit_proxy_url(str(payload.get("bybit_proxy_url") or ""))
+    return JSONResponse({"ok": True, "bybit_proxy_url": saved or DEFAULT_BYBIT_PROXY_URL})
 
 
 @app.get("/api/scan")
@@ -1294,44 +1386,17 @@ def scan_market(
     return JSONResponse(_run_market_fetch(asset.upper(), min_return, option_type, direction, only_liquid, roi_basis, force_refresh=force))
 
 
-@app.get("/api/proxy")
-def get_proxy_status() -> JSONResponse:
-    return JSONResponse({"bybit_proxy_url": load_bybit_proxy_url(), "effective_url": get_bybit_tickers_url()})
-
-
-@app.post("/api/proxy")
-def set_proxy_url(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
-    saved = save_bybit_proxy_url(str(payload.get("bybit_proxy_url") or ""))
-    with _CACHE_LOCK:
-        _MARKET_CACHE["ts"] = 0.0
-    return JSONResponse({"ok": True, "bybit_proxy_url": saved or DEFAULT_BYBIT_PROXY_URL, "effective_url": get_bybit_tickers_url()})
-
-
-@app.post("/api/proxy/clear")
-def clear_proxy_url() -> JSONResponse:
-    if os.path.exists(PROXY_CONFIG_FILE):
-        try:
-            os.remove(PROXY_CONFIG_FILE)
-        except Exception:
-            pass
-    with _CACHE_LOCK:
-        _MARKET_CACHE["ts"] = 0.0
-    return JSONResponse({"ok": True, "bybit_proxy_url": DEFAULT_BYBIT_PROXY_URL, "effective_url": get_bybit_tickers_url()})
-
-
 @app.get("/api/paper/tick")
-def paper_tick() -> JSONResponse:
-    res = _run_market_fetch("ALL", 50.0, "ALL", "SELL_COINSWITCH_BUY_DELTA", True, "VIDEO", False)
-    res.pop("rows", None)
-    return JSONResponse(res)
-
-
-@app.get("/api/paper/history/{trade_id}")
-def get_paper_history(trade_id: str) -> JSONResponse:
-    hist = PAPER_ENGINE.get_trade_history(trade_id)
-    if hist is None:
-        return JSONResponse({"ok": False, "message": "Trade not found"}, status_code=404)
-    return JSONResponse({"ok": True, **hist})
+def paper_tick(force: bool = Query(default=False)) -> JSONResponse:
+    t0 = time.time()
+    delta_map, bybit_map, errors, fetch_ms, cached = _get_market_snapshot(force_refresh=force)
+    return JSONResponse({
+        "timestamp_utc": now_ist_str(),
+        "latency_ms": round((time.time() - t0) * 1000) if cached else fetch_ms,
+        "cached": cached,
+        "errors": errors,
+        "paper": PAPER_ENGINE.snapshot(),
+    })
 
 
 @app.post("/api/paper/config")
@@ -1354,10 +1419,27 @@ def close_paper_trade(trade_id: str) -> JSONResponse:
     return JSONResponse({"ok": closed is not None, "closed": closed, "paper": PAPER_ENGINE.snapshot()})
 
 
+@app.get("/api/paper/history/{trade_id}")
+def get_paper_history(trade_id: str) -> JSONResponse:
+    hist = PAPER_ENGINE.get_trade_history(trade_id)
+    if hist is None:
+        return JSONResponse({"ok": False, "message": "Trade not found"}, status_code=404)
+    return JSONResponse({"ok": True, "trade": hist})
+
+
+@app.post("/api/paper/deposit")
+def deposit_paper_funds(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+    amt = safe_float(payload.get("amount_inr"), 0.0)
+    target = str(payload.get("target") or "SHARK").upper()
+    ok, msg = PAPER_ENGINE.deposit_funds(amt, target)
+    return JSONResponse({"ok": ok, "message": msg, "paper": PAPER_ENGINE.snapshot()})
+
+
 @app.post("/api/paper/reset")
 def reset_paper_account(payload: Dict[str, Any] = Body(default={})) -> JSONResponse:
-    cap = safe_float(payload.get("starting_capital_inr"), 100000.0)
-    PAPER_ENGINE.reset(starting_capital_inr=max(1000.0, cap))
+    cap = safe_float(payload.get("starting_capital_inr"), 10000000.0)
+    split_pct = safe_float(payload.get("shark_split_pct"), 75.0)
+    PAPER_ENGINE.reset(starting_capital_inr=max(1000.0, cap), shark_split_pct=split_pct)
     return JSONResponse({"ok": True, "paper": PAPER_ENGINE.snapshot()})
 
 
@@ -1367,52 +1449,76 @@ def export_paper_csv() -> PlainTextResponse:
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow([
-        "ID", "Opened At", "Closed At", "Reason", "Mode", "Asset", "Type", "Strike", "Expiry",
-        "Qty", "Entry Buy ($)", "Entry Sell ($)", "Exit Delta ($)", "Exit Shark ($)",
-        "Total Fees ($)", "Buy Cost (INR)", "Margin Locked (INR)", "Traded Amount (INR)", "Traded Amount ($)",
-        "ROI %", "Realized ($)", "Realized (INR)",
+        "ID", "Opened At", "Closed At", "Reason", "Mode", "Asset", "Type", "Strike", "Expiry", "Qty",
+        "Entry Buy ($)", "Entry Sell ($)", "Exit Delta ($)", "Exit Shark ($)", "Total Fees ($)",
+        "Traded Amount (INR)", "Traded Amount ($)", "Buy Cost (INR)", "Margin Locked (INR)",
+        "Realized ($)", "Realized (INR)", "ROI (%)",
     ])
     for t in snap["closed_trades"]:
         writer.writerow([
             t["id"], t["opened_at"], t["closed_at"], t["reason"], t["mode"], t["asset"], t["type"],
             t["strike"], t["expiry"], t["qty"], t["entry_buy_usd"], t["entry_sell_usd"],
             t["exit_delta_usd"], t["exit_shark_usd"], t.get("total_fees_usd", 0),
-            t.get("buy_cost_inr", 0), t.get("margin_locked_inr", 0),
             t.get("traded_amount_inr", 0), t.get("traded_amount_usd", 0),
-            t.get("roi_pct", 0), t["realized_usd"], t["realized_inr"],
+            t.get("buy_cost_inr", 0), t.get("margin_locked_inr", 0),
+            t["realized_usd"], t["realized_inr"], t.get("roi_pct", 0),
         ])
     return PlainTextResponse(output.getvalue(), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=paper_trades.csv"})
 
 
+def _load_vault() -> Dict[str, Any]:
+    if os.path.exists(VAULT_FILE):
+        try:
+            with open(VAULT_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {"pin_hash": "", "delta_key": "", "delta_secret": "", "bybit_key": "", "bybit_secret": "", "live_armed": False}
+
+
+def _save_vault(data: Dict[str, Any]) -> None:
+    with open(VAULT_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+
+
+def _mask(s: str) -> str:
+    if not s:
+        return ""
+    if len(s) <= 6:
+        return "*" * len(s)
+    return s[:3] + ("*" * (len(s) - 6)) + s[-3:]
+
+
 @app.get("/api/live/status")
-def live_vault_status(pin: str = Query(default="")) -> JSONResponse:
+def live_status() -> JSONResponse:
     v = _load_vault()
-    if pin != v.get("pin", "1234"):
-        return JSONResponse({"ok": False, "message": "Invalid PIN"}, status_code=403)
     return JSONResponse({
-        "ok": True,
-        "live_enabled": bool(v.get("live_enabled", False)),
-        "has_delta": bool(v.get("delta_key")),
-        "has_bybit": bool(v.get("bybit_key")),
-        "delta_key_masked": (v.get("delta_key", "")[:4] + "****") if v.get("delta_key") else "",
-        "bybit_key_masked": (v.get("bybit_key", "")[:4] + "****") if v.get("bybit_key") else "",
+        "pin_set": bool(v.get("pin_hash")),
+        "delta_configured": bool(v.get("delta_key") and v.get("delta_secret")),
+        "bybit_configured": bool(v.get("bybit_key") and v.get("bybit_secret")),
+        "delta_key_masked": _mask(v.get("delta_key", "")),
+        "bybit_key_masked": _mask(v.get("bybit_key", "")),
+        "live_armed": bool(v.get("live_armed", False)),
     })
 
 
 @app.post("/api/live/save")
-def live_vault_save(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+def live_save(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+    pin = str(payload.get("pin") or "").strip()
+    if len(pin) < 4:
+        return JSONResponse({"ok": False, "message": "PIN must be at least 4 characters."})
+    pin_hash = hashlib.sha256(pin.encode("utf-8")).hexdigest()
     v = _load_vault()
-    if str(payload.get("pin", "")) != v.get("pin", "1234"):
-        return JSONResponse({"ok": False, "message": "Invalid PIN"}, status_code=403)
+    if v.get("pin_hash") and v["pin_hash"] != pin_hash:
+        return JSONResponse({"ok": False, "message": "Incorrect PIN."})
+    v["pin_hash"] = pin_hash
     for k in ("delta_key", "delta_secret", "bybit_key", "bybit_secret"):
-        if payload.get(k):
+        if k in payload and payload[k]:
             v[k] = str(payload[k]).strip()
-    if payload.get("new_pin"):
-        v["pin"] = str(payload["new_pin"]).strip()
-    if "live_enabled" in payload:
-        v["live_enabled"] = bool(payload["live_enabled"])
+    if "live_armed" in payload:
+        v["live_armed"] = bool(payload["live_armed"])
     _save_vault(v)
-    return JSONResponse({"ok": True, "message": "Vault saved securely on server."})
+    return JSONResponse({"ok": True, "message": "Vault updated."})
 
 SHARED_CSS = """
   :root {
@@ -1421,7 +1527,7 @@ SHARED_CSS = """
   }
   * { box-sizing: border-box; }
   body { margin: 0; padding: 18px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
-  .container { max-width: 1460px; margin: 0 auto; }
+  .container { max-width: 1480px; margin: 0 auto; }
   header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
   h1 { margin: 0; font-size: 20px; display: flex; align-items: center; gap: 10px; }
   .nav { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -1431,13 +1537,13 @@ SHARED_CSS = """
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); display: inline-block; }
   .dot.paused { background: var(--muted); }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 15px; margin-bottom: 16px; }
-  .proxy-card { background: rgba(59, 130, 246, 0.08); border: 1px solid #2563eb; border-radius: 10px; padding: 12px 15px; margin-bottom: 14px; }
+  .proxy-card { background: rgba(59, 130, 246, 0.10); border: 1px solid rgba(59, 130, 246, 0.45); border-radius: 10px; padding: 12px 15px; margin-bottom: 16px; }
   .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-bottom: 12px; }
   .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
   input, select, button { background: #0e1420; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px; font-size: 13px; }
   button { cursor: pointer; font-weight: 600; }
   button.primary { background: var(--gold); color: #111; border-color: var(--gold); }
-  button.blue-btn { background: #2563eb; color: #fff; border-color: #2563eb; }
+  button.blue { background: var(--blue); color: #fff; border-color: var(--blue); }
   button.toggle-on { background: rgba(34, 197, 94, 0.18); border-color: var(--green); color: var(--green); }
   button.danger { background: rgba(239, 68, 68, 0.18); border-color: var(--red); color: #fca5a5; }
   button.mini { padding: 4px 8px; font-size: 11px; }
@@ -1474,7 +1580,6 @@ SCANNER_HTML = f"""<!DOCTYPE html>
     .math-table th {{ color: var(--muted); font-size: 11px; }}
     .math-table td:nth-child(2), .math-table td:nth-child(3),
     .math-table th:nth-child(2), .math-table th:nth-child(3) {{ text-align: right; }}
-    .formula-hint {{ font-size: 11px; color: var(--muted); display: block; }}
   </style>
 </head>
 <body>
@@ -1497,13 +1602,14 @@ SCANNER_HTML = f"""<!DOCTYPE html>
 
     <div class="proxy-card">
       <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between;">
-        <div style="font-size:12.5px; color:#93c5fd; font-weight:600;">
-          Bybit Cloudflare Worker Proxy URL <span style="font-weight:400; color:var(--muted);">(Built-in default active — override anytime)</span>
+        <div style="font-size:12.5px;">
+          <strong style="color:#93c5fd;">Bybit Cloudflare Worker Proxy URL</strong>
+          <span style="color:var(--muted); margin-left:6px;">(Built-in default active; override anytime)</span>
         </div>
-        <div style="display:flex; flex:1; min-width:280px; gap:8px;">
-          <input type="text" id="proxyUrlInput" value="{DEFAULT_BYBIT_PROXY_URL}" placeholder="https://your-worker.workers.dev" style="flex:1;" />
-          <button class="blue-btn" onclick="saveProxyUrl()">Save Proxy URL</button>
-          <button onclick="clearProxyUrl()">Reset Default</button>
+        <div style="display:flex; gap:8px; flex:1; max-width:620px;">
+          <input id="proxyUrlInput" type="text" placeholder="https://your-worker.workers.dev" style="flex:1;" />
+          <button id="saveProxyBtn" class="blue">Save Proxy URL</button>
+          <button id="resetProxyBtn">Default</button>
         </div>
       </div>
     </div>
@@ -1511,101 +1617,72 @@ SCANNER_HTML = f"""<!DOCTYPE html>
     <div id="errorBanner" class="error-banner"></div>
     <div id="toastBanner" class="toast"></div>
 
+    <div class="card">
+      <div class="controls" style="margin-bottom:0;">
+        <div class="field"><label>Asset</label>
+          <select id="assetFilter">
+            <option value="ALL">All (BTC + ETH + Gold)</option>
+            <option value="BTC">BTC</option>
+            <option value="ETH">ETH</option>
+            <option value="XAUT">Gold (XAUT)</option>
+          </select>
+        </div>
+        <div class="field"><label>ROI / Return Basis</label>
+          <select id="roiBasis">
+            <option value="VIDEO">Video Strategy (Entry Spread %)</option>
+            <option value="WORST_CASE">Worst-Case Early Exit ROI %</option>
+          </select>
+        </div>
+        <div class="field"><label>Min Return (%)</label><input id="minReturn" type="number" value="50" step="5" style="width:90px;" /></div>
+        <div class="field"><label>Type</label>
+          <select id="optionType"><option value="ALL">All</option><option value="CALL">CALL</option><option value="PUT">PUT</option></select>
+        </div>
+        <div class="field"><label>Direction</label>
+          <select id="direction">
+            <option value="SELL_COINSWITCH_BUY_DELTA">Sell CoinSwitch/Bybit (1:30 PM) → Buy Delta (5:30 PM)</option>
+            <option value="SELL_DELTA_BUY_COINSWITCH">Sell Delta → Buy CoinSwitch/Bybit</option>
+          </select>
+        </div>
+        <div class="field"><label>Liquidity</label>
+          <select id="onlyLiquid"><option value="true">Liquid Only</option><option value="false">Show All</option></select>
+        </div>
+        <button id="toggleAuto" class="toggle-on">Auto-Refresh: ON</button>
+        <button id="refreshNow" class="primary">Refresh Now</button>
+      </div>
+    </div>
+
     <div class="grid">
       <div class="card">
-        <div class="controls">
-          <div class="field">
-            <label>Asset</label>
-            <select id="assetFilter">
-              <option value="ALL">ALL (BTC, ETH, XAUT)</option>
-              <option value="BTC">BTC</option>
-              <option value="ETH">ETH</option>
-              <option value="XAUT">XAUT (Gold)</option>
-            </select>
-          </div>
-          <div class="field">
-            <label>ROI / Return Basis</label>
-            <select id="roiBasis">
-              <option value="VIDEO">Video Strategy (Entry Spread %)</option>
-              <option value="DECAY_ROI">Decay ROI % (Entry Fees Only)</option>
-              <option value="WORST_CASE">Worst-Case Early Exit ROI %</option>
-            </select>
-          </div>
-          <div class="field">
-            <label>Min Return / ROI (%)</label>
-            <input type="number" id="minReturn" value="50" step="5" style="width:90px;" />
-          </div>
-          <div class="field">
-            <label>Type</label>
-            <select id="optionType">
-              <option value="ALL">ALL</option>
-              <option value="CALL">CALL</option>
-              <option value="PUT">PUT</option>
-            </select>
-          </div>
-          <div class="field">
-            <label>Direction</label>
-            <select id="direction">
-              <option value="SELL_COINSWITCH_BUY_DELTA">Sell CoinSwitch/Bybit (1:30 PM) → Buy Delta (5:30 PM)</option>
-              <option value="SELL_DELTA_BUY_COINSWITCH">Sell Delta → Buy CoinSwitch/Bybit</option>
-            </select>
-          </div>
-          <div class="field">
-            <label>Liquidity</label>
-            <select id="onlyLiquid">
-              <option value="true">Active Bids & Asks Only</option>
-              <option value="false">Show Zero-Bid Contracts</option>
-            </select>
-          </div>
-          <button id="toggleAuto" class="toggle-on">Auto-Refresh: ON</button>
-          <button id="refreshNow" class="primary">Refresh Now</button>
-        </div>
-
         <div style="overflow-x:auto;">
           <table>
             <thead>
               <tr>
-                <th>Asset</th>
-                <th>Type</th>
-                <th>Strike</th>
-                <th>Expiry</th>
-                <th>Buy Ask ($)</th>
-                <th>Sell Bid ($)</th>
-                <th>Spread ($)</th>
-                <th>Video Ret %</th>
-                <th>Decay ROI %</th>
-                <th>Worst ROI %</th>
-                <th>Units (D / B)</th>
-                <th>Auto Qty</th>
-                <th>Action</th>
+                <th>Asset</th><th>Type</th><th>Strike</th><th>Expiry</th>
+                <th>Buy Ask ($)</th><th>Sell Bid ($)</th><th>Spread</th>
+                <th>Video Ret %</th><th>Decay ROI %</th><th>Worst ROI %</th>
+                <th>Avail (D / B)</th><th>Sug Qty</th><th>Paper</th>
               </tr>
             </thead>
             <tbody id="tableBody">
-              <tr><td colspan="13" style="text-align:center; color: var(--muted);">Loading live option chains...</td></tr>
+              <tr><td colspan="13" style="text-align:center; color:var(--muted);">Loading live option chains...</td></tr>
             </tbody>
           </table>
         </div>
       </div>
 
       <div class="card">
-        <h3 style="margin-top:0; font-size:15px;">Step-by-Step USD & INR Breakdown</h3>
-        <div id="calcContract" style="font-size:12.5px; color:var(--gold); margin-bottom:10px;">Click any row in the scanner table to inspect exact math.</div>
-
-        <div class="controls" style="margin-bottom:8px;">
-          <div class="field"><label>Qty</label><input type="number" id="calcQty" value="0.1" step="0.01" style="width:75px;"></div>
-          <div class="field"><label>Buy Ask ($)</label><input type="number" id="calcBuy" value="35" step="0.5" style="width:80px;"></div>
-          <div class="field"><label>Sell Bid ($)</label><input type="number" id="calcSell" value="70" step="0.5" style="width:80px;"></div>
-          <div class="field"><label>Spot ($)</label><input type="number" id="calcSpot" value="85000" step="100" style="width:90px;"></div>
+        <h3 style="margin-top:0; font-size:15px;">Step-by-Step USD & INR Calculator</h3>
+        <div id="calcContract" style="font-size:12.5px; color:var(--gold); margin-bottom:10px;">Click any row to load live prices</div>
+        <div class="controls">
+          <div class="field"><label>Qty</label><input id="calcQty" type="number" value="0.10" step="0.01" style="width:75px;" /></div>
+          <div class="field"><label>Buy ($)</label><input id="calcBuy" type="number" value="5" step="0.1" style="width:75px;" /></div>
+          <div class="field"><label>Sell ($)</label><input id="calcSell" type="number" value="15" step="0.1" style="width:75px;" /></div>
+          <div class="field"><label>Delta ₹</label><input id="deltaRate" type="number" value="85" step="0.5" style="width:68px;" /></div>
+          <div class="field"><label>Shark ₹</label><input id="sharkRate" type="number" value="102" step="0.5" style="width:68px;" /></div>
         </div>
-        <div class="controls" style="margin-bottom:8px;">
-          <div class="field"><label>Delta ₹/$</label><input type="number" id="deltaRate" value="85" step="0.5" style="width:75px;"></div>
-          <div class="field"><label>Shark ₹/USDT</label><input type="number" id="sharkRate" value="102" step="0.5" style="width:85px;"></div>
-          <div class="field"><label>GST %</label><input type="number" id="calcGst" value="18" step="1" style="width:65px;"></div>
-        </div>
-
         <table class="math-table">
-          <thead><tr><th>Line Item</th><th>USD / USDT</th><th>INR (₹)</th></tr></thead>
-          <tbody id="mathBody"></tbody>
+          <thead><tr><th>Step</th><th>USD</th><th>INR (₹)</th></tr></thead>
+          <tbody id="calcBody"></tbody>
         </table>
       </div>
     </div>
@@ -1613,96 +1690,64 @@ SCANNER_HTML = f"""<!DOCTYPE html>
 
   <script>
     let autoRefresh = true;
-    let scanTimer = null;
-    let scanInFlight = false;
+    let timer = null;
     let latestRows = [];
 
     function assetClass(a) {{ return a === "BTC" ? "asset-btc" : (a === "ETH" ? "asset-eth" : "asset-xaut"); }}
     function tierClass(t) {{ return t === "GOOD" ? "tier-good" : (t === "MODERATE" ? "tier-mod" : "tier-thin"); }}
 
-    function calcFee(qty, spot, price, notPct, capPct, gstPct) {{
-      if (qty <= 0 || price <= 0) return 0;
-      const notFee = spot > 0 ? spot * (notPct / 100) : Infinity;
-      const capFee = price * (capPct / 100);
-      return Math.min(notFee, capFee) * qty * (1 + gstPct / 100);
+    async function loadProxy() {{
+      try {{
+        const res = await fetch("/api/proxy");
+        const d = await res.json();
+        document.getElementById("proxyUrlInput").value = d.bybit_proxy_url || "";
+      }} catch (e) {{}}
+    }}
+
+    async function saveProxy(val) {{
+      const res = await fetch("/api/proxy", {{
+        method: "POST",
+        headers: {{"Content-Type": "application/json"}},
+        body: JSON.stringify({{bybit_proxy_url: val}})
+      }});
+      const d = await res.json();
+      document.getElementById("proxyUrlInput").value = d.bybit_proxy_url || "";
+      fetchScan(true);
     }}
 
     function updateCalc() {{
       const qty = parseFloat(document.getElementById("calcQty").value) || 0;
       const buy = parseFloat(document.getElementById("calcBuy").value) || 0;
       const sell = parseFloat(document.getElementById("calcSell").value) || 0;
-      const spot = parseFloat(document.getElementById("calcSpot").value) || 0;
       const dRate = parseFloat(document.getElementById("deltaRate").value) || 85;
       const sRate = parseFloat(document.getElementById("sharkRate").value) || 102;
-      const gst = parseFloat(document.getElementById("calcGst").value) || 18;
-
-      const buyGrossUsd = buy * qty;
-      const sellGrossUsd = sell * qty;
-      const feeDUsd = calcFee(qty, spot, buy, 0.015, 12.5, gst);
-      const feeSUsd = calcFee(qty, spot, sell, 0.010, 3.5, gst);
-      const totFeesUsd = feeDUsd + feeSUsd;
-
-      const buyGrossInr = buyGrossUsd * dRate;
-      const feeDInr = feeDUsd * dRate;
-      const buyTotInr = buyGrossInr + feeDInr;
-
-      const sellGrossInr = sellGrossUsd * sRate;
-      const feeSInr = feeSUsd * sRate;
-      const sellNetInr = sellGrossInr - feeSInr;
-
-      const netUsd = (sellGrossUsd - buyGrossUsd) - totFeesUsd;
-      const netInr = sellNetInr - buyTotInr;
-      const fxBonusInr = (sellGrossUsd - feeSUsd) * (sRate - dRate);
-
-      document.getElementById("mathBody").innerHTML = `
-        <tr><td>Buy Leg (Delta @ ₹${{dRate}}) <span class="formula-hint">${{qty}} × $${{buy.toFixed(2)}}</span></td><td>-$${{buyGrossUsd.toFixed(2)}}</td><td>-₹${{buyGrossInr.toFixed(2)}}</td></tr>
-        <tr><td>Sell Leg (Shark @ ₹${{sRate}}) <span class="formula-hint">${{qty}} × $${{sell.toFixed(2)}}</span></td><td>+$${{sellGrossUsd.toFixed(2)}}</td><td>+₹${{sellGrossInr.toFixed(2)}}</td></tr>
-        <tr><td>Entry Fees + ${{gst}}% GST <span class="formula-hint">D: $${{feeDUsd.toFixed(2)}} | S: $${{feeSUsd.toFixed(2)}}</span></td><td>-$${{totFeesUsd.toFixed(2)}}</td><td>-₹${{(feeDInr + feeSInr).toFixed(2)}}</td></tr>
-        <tr><td>FX Spread Bonus <span class="formula-hint">₹${{sRate}} − ₹${{dRate}} on net USDT</span></td><td>—</td><td class="ret-high">+₹${{fxBonusInr.toFixed(2)}}</td></tr>
-        <tr><td><strong>Net Decay Profit (₹0 Exit Fee)</strong></td><td class="${{netUsd >= 0 ? 'ret-high' : 'ret-neg'}}"><strong>$${{netUsd.toFixed(2)}}</strong></td><td class="${{netInr >= 0 ? 'ret-high' : 'ret-neg'}}"><strong>₹${{netInr.toFixed(2)}}</strong></td></tr>
+      const buyUsd = buy * qty;
+      const sellUsd = sell * qty;
+      const spreadUsd = sellUsd - buyUsd;
+      const buyInr = buyUsd * dRate;
+      const sellInr = sellUsd * sRate;
+      const netInr = sellInr - buyInr;
+      document.getElementById("calcBody").innerHTML = `
+        <tr><td>Buy Leg (Delta)</td><td>-$${{buyUsd.toFixed(2)}}</td><td>-₹${{Math.round(buyInr).toLocaleString()}}</td></tr>
+        <tr><td>Sell Leg (Shark/CS)</td><td>+$${{sellUsd.toFixed(2)}}</td><td>+₹${{Math.round(sellInr).toLocaleString()}}</td></tr>
+        <tr><td><strong>Gross Spread</strong></td><td><strong>$${{spreadUsd.toFixed(2)}}</strong></td><td style="color:var(--green);"><strong>+₹${{Math.round(netInr).toLocaleString()}}</strong></td></tr>
       `;
     }}
 
-    async function saveProxyUrl() {{
-      const val = document.getElementById("proxyUrlInput").value.trim();
-      const res = await fetch("/api/proxy", {{ method: "POST", headers: {{"Content-Type": "application/json"}}, body: JSON.stringify({{bybit_proxy_url: val}}) }});
-      const data = await res.json();
-      if (data.ok) {{
-        document.getElementById("proxyUrlInput").value = data.bybit_proxy_url;
-        fetchScan(true);
-      }}
-    }}
-
-    async function clearProxyUrl() {{
-      const res = await fetch("/api/proxy/clear", {{ method: "POST" }});
-      const data = await res.json();
-      document.getElementById("proxyUrlInput").value = data.bybit_proxy_url;
-      fetchScan(true);
-    }}
-
-    function scheduleNextScan() {{
-      if (scanTimer) clearTimeout(scanTimer);
-      if (autoRefresh) {{
-        scanTimer = setTimeout(() => fetchScan(false), 2500);
-      }}
-    }}
-
     async function fetchScan(force = false) {{
-      if (scanInFlight && !force) return;
-      if (scanTimer) {{ clearTimeout(scanTimer); scanTimer = null; }}
-      scanInFlight = true;
+      clearTimeout(timer);
       try {{
-        const asset = document.getElementById("assetFilter").value;
-        const roiBasis = document.getElementById("roiBasis").value;
-        const minReturn = document.getElementById("minReturn").value || 0;
-        const optionType = document.getElementById("optionType").value;
-        const direction = document.getElementById("direction").value;
-        const onlyLiquid = document.getElementById("onlyLiquid").value;
-
-        const url = `/api/scan?asset=${{asset}}&min_return=${{minReturn}}&option_type=${{optionType}}&direction=${{direction}}&only_liquid=${{onlyLiquid}}&roi_basis=${{roiBasis}}&force=${{force}}`;
-        const res = await fetch(url);
+        const qs = new URLSearchParams({{
+          asset: document.getElementById("assetFilter").value,
+          roi_basis: document.getElementById("roiBasis").value,
+          min_return: document.getElementById("minReturn").value || 0,
+          option_type: document.getElementById("optionType").value,
+          direction: document.getElementById("direction").value,
+          only_liquid: document.getElementById("onlyLiquid").value,
+          force: force ? "true" : "false"
+        }});
+        const res = await fetch("/api/scan?" + qs.toString());
         const data = await res.json();
-
         const errBanner = document.getElementById("errorBanner");
         if (data.errors && data.errors.length > 0) {{
           errBanner.style.display = "block";
@@ -1710,52 +1755,46 @@ SCANNER_HTML = f"""<!DOCTYPE html>
         }} else {{
           errBanner.style.display = "none";
         }}
-
-        const cacheTag = data.cache_hit ? " [Cached]" : "";
         document.getElementById("metaStats").textContent =
-          `Delta: ${{data.delta_contracts}} | Bybit: ${{data.bybit_contracts}} | Matches: ${{data.matched_opportunities}} (${{data.latency_ms}}ms${{cacheTag}})`;
-        document.getElementById("lastUpdate").textContent = data.timestamp_ist;
-
+          `Delta: ${{data.delta_contracts}} | Bybit: ${{data.bybit_contracts}} | Matches: ${{data.matched_opportunities}} (${{data.latency_ms}}ms${{data.cached ? ' Cached' : ''}})`;
+        document.getElementById("lastUpdate").textContent = data.timestamp_utc;
         latestRows = data.rows || [];
         const tbody = document.getElementById("tableBody");
         if (latestRows.length === 0) {{
-          tbody.innerHTML = `<tr><td colspan="13" style="text-align:center; color: var(--muted);">No opportunities matching Min Return ≥ ${{minReturn}}%. Lower Min Return to 0% to inspect live spreads.</td></tr>`;
-          return;
+          tbody.innerHTML = `<tr><td colspan="13" style="text-align:center; color:var(--muted);">No opportunities matching current filter.</td></tr>`;
+        }} else {{
+          tbody.innerHTML = latestRows.slice(0, 100).map((r, idx) => `
+            <tr onclick="selectRow(${{idx}})" style="cursor:pointer;">
+              <td class="${{assetClass(r.asset)}}">${{r.asset}}</td>
+              <td class="${{r.type === 'CALL' ? 'pill-call' : 'pill-put'}}">${{r.type}}</td>
+              <td>$${{Number(r.strike).toLocaleString()}}</td>
+              <td>${{r.expiry}}</td>
+              <td>$${{r.buy_price.toFixed(2)}}</td>
+              <td>$${{r.sell_price.toFixed(2)}}</td>
+              <td>$${{r.spread_usd.toFixed(2)}}</td>
+              <td class="${{r.return_pct >= 100 ? 'ret-high' : ''}}">${{r.return_pct.toFixed(1)}}%</td>
+              <td class="${{r.decay_roi_pct > 0 ? 'ret-high' : 'ret-neg'}}">${{r.decay_roi_pct.toFixed(2)}}%</td>
+              <td class="${{r.worst_roi_pct >= 0 ? 'ret-high' : 'ret-neg'}}">${{r.worst_roi_pct.toFixed(2)}}%</td>
+              <td>${{r.delta_units}} / ${{r.bybit_units}} <span class="${{tierClass(r.liquidity_tier)}}">(${{r.liquidity_tier}})</span></td>
+              <td><strong>${{r.suggested_qty}}</strong></td>
+              <td><button class="mini primary" onclick="event.stopPropagation(); manualPaper(${{idx}})">Paper</button></td>
+            </tr>
+          `).join("");
         }}
-
-        tbody.innerHTML = latestRows.slice(0, 100).map((r, idx) => `
-          <tr onclick="selectRow(${{idx}})" style="cursor:pointer;">
-            <td class="${{assetClass(r.asset)}}">${{r.asset}}</td>
-            <td class="${{r.type === 'CALL' ? 'pill-call' : 'pill-put'}}">${{r.type}}</td>
-            <td>$${{Number(r.strike).toLocaleString()}}</td>
-            <td>${{r.expiry}}</td>
-            <td>$${{r.buy_price.toFixed(2)}}</td>
-            <td>$${{r.sell_price.toFixed(2)}}</td>
-            <td>$${{r.spread_usd.toFixed(2)}}</td>
-            <td class="${{r.return_pct >= 100 ? 'ret-high' : (r.return_pct < 0 ? 'ret-neg' : '')}}">${{r.return_pct.toFixed(1)}}%</td>
-            <td class="${{r.decay_roi_pct >= 0 ? 'ret-high' : 'ret-neg'}}">${{r.decay_roi_pct.toFixed(1)}}%</td>
-            <td class="${{r.worst_roi_pct >= 0 ? 'ret-high' : 'ret-neg'}}">${{r.worst_roi_pct.toFixed(1)}}%</td>
-            <td>${{r.delta_units}} / ${{r.bybit_units}} <span class="${{tierClass(r.liquidity_tier)}}">(${{r.liquidity_tier}})</span></td>
-            <td><strong>${{r.suggested_qty}}</strong></td>
-            <td><button class="mini primary" onclick="event.stopPropagation(); manualPaper(${{idx}})">Send to Paper</button></td>
-          </tr>
-        `).join("");
       }} catch (e) {{
         document.getElementById("errorBanner").style.display = "block";
-        document.getElementById("errorBanner").textContent = "Scanner connection error: " + e.message;
+        document.getElementById("errorBanner").textContent = "Scanner error: " + e.message;
       }} finally {{
-        scanInFlight = false;
-        scheduleNextScan();
+        if (autoRefresh) timer = setTimeout(() => fetchScan(false), 2500);
       }}
     }}
 
     function selectRow(idx) {{
       const r = latestRows[idx];
       if (!r) return;
-      document.getElementById("calcContract").textContent = `${{r.asset}} ${{r.expiry}} $${{r.strike}} ${{r.type}} (Video: ${{r.return_pct.toFixed(1)}}% | Decay ROI: ${{r.decay_roi_pct.toFixed(1)}}%)`;
+      document.getElementById("calcContract").textContent = `${{r.asset}} ${{r.expiry}} $${{r.strike}} ${{r.type}} (Video: ${{r.return_pct.toFixed(1)}}% | Decay ROI: ${{r.decay_roi_pct.toFixed(2)}}%)`;
       document.getElementById("calcBuy").value = r.buy_price;
       document.getElementById("calcSell").value = r.sell_price;
-      document.getElementById("calcSpot").value = r.spot || 85000;
       if (r.suggested_qty > 0) document.getElementById("calcQty").value = r.suggested_qty;
       updateCalc();
     }}
@@ -1774,10 +1813,12 @@ SCANNER_HTML = f"""<!DOCTYPE html>
         alert(data.message);
       }} else {{
         toast.style.display = "block";
-        toast.innerHTML = `Opened paper trade for <strong>${{r.asset}} ${{r.expiry}} $${{r.strike}} ${{r.type}}</strong> (Qty: ${{data.position.qty}}). <a href="/paper" style="color:#fff; text-decoration:underline; margin-left:8px;">Open Paper Trading Page →</a>`;
+        toast.innerHTML = `Opened paper trade for <strong>${{r.asset}} ${{r.expiry}} $${{r.strike}} ${{r.type}}</strong> (Qty: ${{data.position.qty}}). <a href="/paper" style="color:#fff; text-decoration:underline; margin-left:8px;">Open Paper Trading →</a>`;
       }}
     }}
 
+    document.getElementById("saveProxyBtn").addEventListener("click", () => saveProxy(document.getElementById("proxyUrlInput").value));
+    document.getElementById("resetProxyBtn").addEventListener("click", () => saveProxy(""));
     document.getElementById("toggleAuto").addEventListener("click", () => {{
       autoRefresh = !autoRefresh;
       const btn = document.getElementById("toggleAuto");
@@ -1788,18 +1829,18 @@ SCANNER_HTML = f"""<!DOCTYPE html>
         fetchScan(false);
       }} else {{
         btn.textContent = "Auto-Refresh: OFF"; btn.className = ""; dot.className = "dot paused"; txt.textContent = "Paused";
-        if (scanTimer) {{ clearTimeout(scanTimer); scanTimer = null; }}
+        clearTimeout(timer);
       }}
     }});
-
     document.getElementById("refreshNow").addEventListener("click", () => fetchScan(true));
     ["assetFilter", "roiBasis", "minReturn", "optionType", "direction", "onlyLiquid"].forEach(id => {{
       document.getElementById(id).addEventListener("change", () => fetchScan(false));
     }});
-    ["calcQty", "calcBuy", "calcSell", "calcSpot", "deltaRate", "sharkRate", "calcGst"].forEach(id => {{
+    ["calcQty", "deltaRate", "sharkRate", "calcBuy", "calcSell"].forEach(id => {{
       document.getElementById(id).addEventListener("input", updateCalc);
     }});
 
+    loadProxy();
     updateCalc();
     fetchScan(false);
   </script>
@@ -1814,20 +1855,23 @@ PAPER_HTML = f"""<!DOCTYPE html>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Gold Detector v6 — Paper Trading Algo</title>
   <style>{SHARED_CSS}
-    .stats-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 16px; }}
-    .stat-box {{ background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 13px; }}
-    .stat-box .lbl {{ font-size: 11.5px; color: var(--muted); text-transform: uppercase; }}
-    .stat-box .val {{ font-size: 20px; font-weight: 700; margin-top: 4px; }}
-    .stat-box .sub {{ font-size: 12px; color: var(--muted); margin-top: 2px; }}
-    .modal-bg {{ display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.75); z-index: 999; align-items: center; justify-content: center; padding: 16px; }}
-    .modal-card {{ background: var(--card); border: 1px solid var(--border); border-radius: 12px; max-width: 820px; width: 100%; padding: 18px; }}
+    .kpi-grid {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }}
+    @media (max-width: 800px) {{ .kpi-grid {{ grid-template-columns: repeat(2, 1fr); }} }}
+    .kpi {{ background: #0e1420; border: 1px solid var(--border); border-radius: 8px; padding: 11px; }}
+    .kpi-label {{ font-size: 11px; color: var(--muted); text-transform: uppercase; }}
+    .kpi-val {{ font-size: 17px; font-weight: 700; margin-top: 4px; }}
+    .kpi-sub {{ font-size: 12px; color: var(--muted); margin-top: 2px; }}
+    .deposit-bar {{ background: rgba(34, 197, 94, 0.08); border: 1px solid rgba(34, 197, 94, 0.35); border-radius: 8px; padding: 10px 12px; margin-bottom: 14px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }}
+    .badge-decay {{ background: rgba(245, 183, 49, 0.16); color: var(--gold); border: 1px solid rgba(245, 183, 49, 0.45); padding: 2px 6px; border-radius: 4px; font-size: 10.5px; font-weight: 700; }}
+    .modal-bg {{ display:none; position:fixed; inset:0; background:rgba(0,0,0,0.72); z-index:999; align-items:center; justify-content:center; padding:16px; }}
+    .modal-box {{ background:var(--card); border:1px solid var(--border); border-radius:12px; max-width:860px; width:100%; padding:18px; }}
   </style>
 </head>
 <body>
   <div class="container">
     <header>
       <div style="display:flex; align-items:center; gap:18px; flex-wrap:wrap;">
-        <h1>Gold Detector v6 — Paper Algo</h1>
+        <h1>Gold Detector v6</h1>
         <div class="nav">
           <a href="/">1. Live Scanner</a>
           <a href="/paper" class="active">2. Paper Trading Algo</a>
@@ -1835,63 +1879,101 @@ PAPER_HTML = f"""<!DOCTYPE html>
         </div>
       </div>
       <div class="status">
-        <span><span id="paperDot" class="dot paused"></span> <span id="paperStatusText">Algo OFF</span></span>
-        <span id="paperLatency">—</span>
-        <span id="paperLastTick">—</span>
+        <span><span class="dot"></span> Live Algo (2.5s)</span>
+        <span id="lastUpdate">—</span>
       </div>
     </header>
 
-    <div class="stats-grid">
-      <div class="stat-box"><div class="lbl">Total Portfolio Equity</div><div id="eqInr" class="val">₹1,00,000</div><div id="eqUsd" class="sub">$1,083.33</div></div>
-      <div class="stat-box"><div class="lbl">Delta Free Cash (₹85/$)</div><div id="dCash" class="val">₹50,000</div><div id="dCashUsd" class="sub">$588.24</div></div>
-      <div class="stat-box"><div class="lbl">CoinSwitch/Shark Cash (₹102/USDT)</div><div id="sCash" class="val">₹50,000</div><div id="sCashUsd" class="sub">$490.20</div></div>
-      <div class="stat-box"><div class="lbl">Unrealized P&L (Open)</div><div id="uPnl" class="val">₹0.00</div><div id="uPnlUsd" class="sub">$0.00</div></div>
-      <div class="stat-box"><div class="lbl">Realized P&L (Closed)</div><div id="rPnl" class="val">₹0.00</div><div id="rPnlUsd" class="sub">$0.00</div></div>
-    </div>
+    <div id="errorBanner" class="error-banner"></div>
+    <div id="toastBanner" class="toast"></div>
 
     <div class="card">
-      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
-        <h3 style="margin:0; font-size:15px;">Algo Rules, MTM Mode & Real Exchange Fees</h3>
+      <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-bottom:12px;">
+        <h3 style="margin:0; font-size:16px;">Paper Trading Algo Controls <span style="font-size:12px; color:var(--muted); font-weight:400;">(Default ₹1 Cr: 25% Delta / 75% Shark)</span></h3>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <button id="toggleAlgoBtn" class="primary" onclick="toggleAlgo()">Turn Algo ON</button>
-          <a href="/api/paper/export" style="text-decoration:none;"><button>Export CSV</button></a>
-          <button class="danger" onclick="resetPaper()">Reset ₹1,00,000</button>
+          <button id="toggleAlgoBtn">Start Paper Algo: OFF</button>
+          <button id="saveAlgoBtn" class="primary">Apply Settings</button>
+          <button id="exportCsvBtn">Export CSV</button>
+          <button id="resetPaperBtn" class="danger">Reset ₹1 Cr (25/75)</button>
         </div>
       </div>
 
-      <div class="controls">
-        <div class="field"><label>Assets</label><select id="cfgAssets"><option value="ALL">ALL</option><option value="BTC">BTC</option><option value="ETH">ETH</option><option value="XAUT">XAUT</option></select></div>
-        <div class="field"><label>Min Return (%)</label><input type="number" id="cfgMinRet" value="50" style="width:75px;"></div>
-        <div class="field"><label>Max Open Trades</label><input type="number" id="cfgMaxOpen" value="3" style="width:75px;"></div>
-        <div class="field"><label>Liquidity Use (%)</label><input type="number" id="cfgLiqPct" value="50" style="width:75px;"></div>
-        <div class="field"><label>Max Alloc / Trade (%)</label><input type="number" id="cfgMaxAlloc" value="20" style="width:80px;"></div>
-        <div class="field"><label>Delta ₹/$</label><input type="number" id="cfgDRate" value="85" step="0.5" style="width:70px;"></div>
-        <div class="field"><label>Shark ₹/USDT</label><input type="number" id="cfgSRate" value="102" step="0.5" style="width:75px;"></div>
-        <div class="field">
-          <label>Live Unrealized P&L (MTM Mode)</label>
-          <select id="cfgMtmMode" onchange="applyConfig()">
-            <option value="MARK">Exchange Mark Price (No Fake Spread Loss)</option>
-            <option value="WORST_CASE">Worst-Case Liquidation (Bid / Ask)</option>
+      <div class="kpi-grid">
+        <div class="kpi">
+          <div class="kpi-label">Total Equity</div>
+          <div class="kpi-val" id="kpiEquityInr">₹1,00,00,000</div>
+          <div class="kpi-sub" id="kpiEquityUsd">~$1,02,941.18</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Delta / CoinSwitch Cash</div>
+          <div class="kpi-val" id="kpiCashInr" style="font-size:14px;">₹25,00,000 / ₹75,00,000</div>
+          <div class="kpi-sub" id="kpiCashUsd">$29,411.76 / $73,529.41</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Unrealized P&L</div>
+          <div class="kpi-val" id="kpiUnInr">₹0</div>
+          <div class="kpi-sub" id="kpiUnUsd">$0.00</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Realized P&L</div>
+          <div class="kpi-val" id="kpiReInr">₹0</div>
+          <div class="kpi-sub" id="kpiReUsd">$0.00</div>
+        </div>
+      </div>
+
+      <div class="deposit-bar">
+        <div style="font-size:12.5px;">
+          <strong style="color:#86efac;">+ Add Virtual Money</strong>
+          <span style="color:var(--muted); margin-left:6px;">(Top up without resetting open/closed trades)</span>
+        </div>
+        <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+          <button class="mini" onclick="setDep(100000)">+₹1L</button>
+          <button class="mini" onclick="setDep(500000)">+₹5L</button>
+          <button class="mini" onclick="setDep(2500000)">+₹25L</button>
+          <button class="mini" onclick="setDep(10000000)">+₹1 Cr</button>
+          <input id="depositAmt" type="number" value="1000000" step="100000" min="1000" style="width:120px;" />
+          <select id="depositTarget">
+            <option value="SHARK">CoinSwitch / Shark (Margin)</option>
+            <option value="DELTA">Delta Exchange (Buy)</option>
+            <option value="SPLIT">Split (25% Delta / 75% Shark)</option>
+          </select>
+          <button id="depositBtn" class="toggle-on">Add Virtual Money</button>
+        </div>
+      </div>
+
+      <div class="controls" style="margin-bottom:0;">
+        <div class="field"><label>Live MTM Mode</label>
+          <select id="algoMtmMode">
+            <option value="MARK">Exchange Mark Price (Video)</option>
+            <option value="WORST_CASE">Worst-Case Liquidation (Bid/Ask)</option>
           </select>
         </div>
-      </div>
-
-      <div class="controls">
-        <div class="field"><label>Delta Notional (%)</label><input type="number" id="cfgDNot" value="0.015" step="0.001" style="width:85px;"></div>
-        <div class="field"><label>Delta Cap (%)</label><input type="number" id="cfgDCap" value="12.5" step="0.5" style="width:75px;"></div>
-        <div class="field"><label>Shark Notional (%)</label><input type="number" id="cfgSNot" value="0.010" step="0.001" style="width:85px;"></div>
-        <div class="field"><label>Shark Cap (%)</label><input type="number" id="cfgSCap" value="3.5" step="0.5" style="width:75px;"></div>
-        <div class="field"><label>GST (%)</label><input type="number" id="cfgGst" value="18" step="1" style="width:65px;"></div>
-        <div class="field"><label>Short Margin (% Spot)</label><input type="number" id="cfgMarginPct" value="10" step="1" style="width:85px;"></div>
-        <div class="field"><label>Slippage Buffer (%)</label><input type="number" id="cfgSlipPct" value="0" step="0.5" style="width:85px;"></div>
-        <div class="field">
-          <label>Disaster Hedge (Far-OTM Wing)</label>
-          <select id="cfgHedge">
-            <option value="false">OFF (Standard Video Strategy)</option>
+        <div class="field"><label>Algo Assets</label>
+          <select id="algoAssets">
+            <option value="ALL">All (BTC + ETH + Gold)</option>
+            <option value="BTC">BTC Only</option>
+            <option value="ETH">ETH Only</option>
+            <option value="XAUT">Gold (XAUT) Only</option>
+          </select>
+        </div>
+        <div class="field"><label>Min Return (%)</label><input id="algoMinReturn" type="number" value="50" step="5" style="width:82px;" /></div>
+        <div class="field"><label>Book Usage (%)</label><input id="algoLiqPct" type="number" value="50" step="5" min="5" max="100" style="width:82px;" /></div>
+        <div class="field"><label>Max Cap/Trade (%)</label><input id="algoMaxAlloc" type="number" value="20" step="5" min="5" max="100" style="width:88px;" /></div>
+        <div class="field"><label>Max Trades</label><input id="algoMaxTrades" type="number" value="5" min="1" max="20" style="width:72px;" /></div>
+        <div class="field"><label>Min Lot</label><input id="algoMinQty" type="number" value="0.01" step="0.01" min="0.01" style="width:72px;" /></div>
+        <div class="field"><label>Delta ₹</label><input id="algoDeltaRate" type="number" value="85" step="0.5" style="width:68px;" /></div>
+        <div class="field"><label>Shark ₹</label><input id="algoSharkRate" type="number" value="102" step="0.5" style="width:68px;" /></div>
+        <div class="field"><label>Short Margin (% Spot)</label><input id="algoShortMargin" type="number" value="10" step="1" min="0" max="50" style="width:92px;" /></div>
+        <div class="field"><label>Slippage (%)</label><input id="algoSlippage" type="number" value="0" step="0.5" min="0" max="20" style="width:76px;" /></div>
+        <div class="field"><label>Fee Ovr ($/leg, 0=Real)</label><input id="algoFee" type="number" value="0" step="0.5" min="0" style="width:95px;" /></div>
+        <div class="field"><label>Disaster Hedge</label>
+          <select id="algoHedgeEnabled">
+            <option value="false">OFF (Standard Video)</option>
             <option value="true">ON (Buy Far-OTM Wing)</option>
           </select>
         </div>
-        <button class="primary" onclick="applyConfig()">Apply Settings</button>
+        <div class="field"><label>Hedge OTM (%)</label><input id="algoHedgeOtm" type="number" value="10" step="1" min="1" max="50" style="width:76px;" /></div>
+        <div class="field"><label>Max Hedge (% Spread)</label><input id="algoHedgeCost" type="number" value="20" step="5" min="1" max="90" style="width:92px;" /></div>
       </div>
     </div>
 
@@ -1901,286 +1983,283 @@ PAPER_HTML = f"""<!DOCTYPE html>
         <table>
           <thead>
             <tr>
-              <th>Contract</th>
-              <th>Status</th>
-              <th>Qty / Lots</th>
-              <th>Entry (D / CS)</th>
-              <th>Live (D / CS)</th>
-              <th>Traded Amt (₹ / $)</th>
-              <th>Unrealized P&L</th>
-              <th>ROI %</th>
-              <th>Action</th>
+              <th>Asset</th><th>Contract & Status</th><th>Qty (D / CS)</th>
+              <th>Traded Amt (₹ / $)</th><th>Buy / Sell ($)</th>
+              <th>Live (D / B)</th><th>Unrealized P&L (₹ | $)</th><th>ROI %</th><th>Actions</th>
             </tr>
           </thead>
-          <tbody id="openBody">
-            <tr><td colspan="9" style="text-align:center; color:var(--muted);">No open paper trades yet.</td></tr>
-          </tbody>
+          <tbody id="openBody"><tr><td colspan="9" style="color:var(--muted); text-align:center;">No open paper positions.</td></tr></tbody>
         </table>
       </div>
     </div>
 
     <div class="card">
-      <h3 style="margin-top:0; font-size:15px;">Ended Paper Trades History</h3>
+      <h3 style="margin-top:0; font-size:15px;">Ended Paper Trades History (USD & INR)</h3>
       <div style="overflow-x:auto;">
         <table>
           <thead>
             <tr>
-              <th>Closed At (IST)</th>
-              <th>Contract</th>
-              <th>Reason</th>
-              <th>Qty</th>
-              <th>Entry (D / CS)</th>
-              <th>Exit (D / CS)</th>
-              <th>Traded Amt (₹ / $)</th>
-              <th>ROI %</th>
-              <th>Realized P&L</th>
-              <th>Graph</th>
+              <th>Closed At (IST)</th><th>Asset</th><th>Contract</th><th>Qty</th><th>Reason</th>
+              <th>Traded Amt (₹ / $)</th><th>Entry / Exit ($)</th><th>Fees ($)</th><th>Realized P&L (₹ | $)</th><th>ROI %</th><th>Graph</th>
             </tr>
           </thead>
-          <tbody id="closedBody">
-            <tr><td colspan="10" style="text-align:center; color:var(--muted);">No closed trades yet.</td></tr>
-          </tbody>
+          <tbody id="closedBody"><tr><td colspan="11" style="color:var(--muted); text-align:center;">No ended paper trades yet.</td></tr></tbody>
         </table>
       </div>
     </div>
   </div>
 
   <div id="graphModal" class="modal-bg" onclick="if(event.target===this) closeGraph()">
-    <div class="modal-card">
+    <div class="modal-box">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-        <strong id="graphTitle">Trade P&L Timeline</strong>
-        <button onclick="closeGraph()">Close</button>
+        <strong id="graphTitle" style="font-size:15px;">Trade P&L Timeline</strong>
+        <button class="mini danger" onclick="closeGraph()">Close</button>
       </div>
-      <div id="graphStats" style="display:flex; gap:14px; flex-wrap:wrap; font-size:12.5px; margin-bottom:10px; color:var(--muted);"></div>
-      <div id="graphSvgWrap" style="background:#0e1420; border:1px solid var(--border); border-radius:8px; padding:10px;"></div>
+      <div id="graphMeta" style="font-size:12.5px; color:var(--muted); margin-bottom:10px;"></div>
+      <div id="graphSvgWrap" style="background:#0b0f17; border:1px solid var(--border); border-radius:8px; padding:10px;"></div>
     </div>
   </div>
 
   <script>
-    let latestPaper = null;
-    let paperTimer = null;
-    let paperInFlight = false;
-    let cfgLoaded = false;
+    let algoEnabled = false;
+    let pollTimer = null;
+    let configSynced = false;
 
-    function fmtInr(v) {{
-      const s = v >= 0 ? "" : "-";
-      return s + "₹" + Math.abs(v).toLocaleString("en-IN", {{minimumFractionDigits: 2, maximumFractionDigits: 2}});
-    }}
+    function assetClass(a) {{ return a === "BTC" ? "asset-btc" : (a === "ETH" ? "asset-eth" : "asset-xaut"); }}
+    function fmtUsd(v) {{ return (v >= 0 ? "+$" : "-$") + Math.abs(v).toFixed(2); }}
+    function fmtInr(v) {{ return (v >= 0 ? "+₹" : "-₹") + Math.abs(Math.round(v)).toLocaleString("en-IN"); }}
+    function setDep(v) {{ document.getElementById("depositAmt").value = v; }}
 
-    function syncCfgInputs(c) {{
-      if (!c || cfgLoaded) return;
-      document.getElementById("cfgAssets").value = c.assets || "ALL";
-      document.getElementById("cfgMinRet").value = c.min_return_pct ?? 50;
-      document.getElementById("cfgMaxOpen").value = c.max_open_trades ?? 3;
-      document.getElementById("cfgLiqPct").value = c.liquidity_usage_pct ?? 50;
-      document.getElementById("cfgMaxAlloc").value = c.max_alloc_pct ?? 20;
-      document.getElementById("cfgDRate").value = c.delta_rate ?? 85;
-      document.getElementById("cfgSRate").value = c.shark_rate ?? 102;
-      document.getElementById("cfgMtmMode").value = c.mtm_mode || "MARK";
-      document.getElementById("cfgDNot").value = c.delta_notional_pct ?? 0.015;
-      document.getElementById("cfgDCap").value = c.delta_cap_pct ?? 12.5;
-      document.getElementById("cfgSNot").value = c.shark_notional_pct ?? 0.010;
-      document.getElementById("cfgSCap").value = c.shark_cap_pct ?? 3.5;
-      document.getElementById("cfgGst").value = c.gst_pct ?? 18;
-      document.getElementById("cfgMarginPct").value = c.short_margin_pct ?? 10;
-      document.getElementById("cfgSlipPct").value = c.slippage_pct ?? 0;
-      document.getElementById("cfgHedge").value = String(Boolean(c.hedge_enabled));
-      cfgLoaded = true;
+    function syncConfigInputs(cfg) {{
+      if (!cfg) return;
+      document.getElementById("algoMtmMode").value = cfg.mtm_mode || "MARK";
+      document.getElementById("algoAssets").value = cfg.assets || "ALL";
+      document.getElementById("algoMinReturn").value = cfg.min_return_pct ?? 50;
+      document.getElementById("algoLiqPct").value = cfg.liquidity_usage_pct ?? 50;
+      document.getElementById("algoMaxAlloc").value = cfg.max_alloc_pct ?? 20;
+      document.getElementById("algoMaxTrades").value = cfg.max_open_trades ?? 5;
+      document.getElementById("algoMinQty").value = cfg.min_qty ?? 0.01;
+      document.getElementById("algoDeltaRate").value = cfg.delta_rate ?? 85;
+      document.getElementById("algoSharkRate").value = cfg.shark_rate ?? 102;
+      document.getElementById("algoShortMargin").value = cfg.short_margin_pct ?? 10;
+      document.getElementById("algoSlippage").value = cfg.slippage_pct ?? 0;
+      document.getElementById("algoFee").value = cfg.fee_per_leg_usd ?? 0;
+      document.getElementById("algoHedgeEnabled").value = cfg.hedge_enabled ? "true" : "false";
+      document.getElementById("algoHedgeOtm").value = cfg.hedge_otm_pct ?? 10;
+      document.getElementById("algoHedgeCost").value = cfg.hedge_max_cost_pct ?? 20;
     }}
 
     function renderPaper(p) {{
-      latestPaper = p;
-      syncCfgInputs(p.config);
-      document.getElementById("eqInr").textContent = fmtInr(p.equity_inr);
-      document.getElementById("eqUsd").textContent = `$${{p.equity_usd.toFixed(2)}}`;
-      document.getElementById("dCash").textContent = fmtInr(p.delta_cash_inr);
-      document.getElementById("dCashUsd").textContent = `$${{p.delta_cash_usd.toFixed(2)}}`;
-      document.getElementById("sCash").textContent = fmtInr(p.shark_cash_inr);
-      document.getElementById("sCashUsd").textContent = `$${{p.shark_cash_usd.toFixed(2)}}`;
-
-      const uEl = document.getElementById("uPnl");
-      uEl.textContent = fmtInr(p.unrealized_pnl_inr);
-      uEl.style.color = p.unrealized_pnl_inr >= 0 ? "var(--green)" : "var(--red)";
-      document.getElementById("uPnlUsd").textContent = `$${{p.unrealized_pnl_usd.toFixed(2)}}`;
-
-      const rEl = document.getElementById("rPnl");
-      rEl.textContent = fmtInr(p.realized_pnl_inr);
-      rEl.style.color = p.realized_pnl_inr >= 0 ? "var(--green)" : "var(--red)";
-      document.getElementById("rPnlUsd").textContent = `$${{p.realized_pnl_usd.toFixed(2)}}`;
-
-      const btn = document.getElementById("toggleAlgoBtn");
-      const dot = document.getElementById("paperDot");
-      const st = document.getElementById("paperStatusText");
-      if (p.algo_enabled) {{
-        btn.textContent = "Turn Algo OFF"; btn.className = "toggle-on"; dot.className = "dot"; st.textContent = "Algo RUNNING (24/7)";
-      }} else {{
-        btn.textContent = "Turn Algo ON"; btn.className = "primary"; dot.className = "dot paused"; st.textContent = "Algo OFF";
+      if (!p) return;
+      if (!configSynced && p.config) {{
+        syncConfigInputs(p.config);
+        configSynced = true;
       }}
+      algoEnabled = !!p.algo_enabled;
+      const btn = document.getElementById("toggleAlgoBtn");
+      btn.textContent = algoEnabled ? "Start Paper Algo: ON" : "Start Paper Algo: OFF";
+      btn.className = algoEnabled ? "toggle-on" : "";
 
-      const isWorst = (p.config?.mtm_mode || "MARK") === "WORST_CASE";
+      document.getElementById("kpiEquityInr").textContent = "₹" + Math.round(p.equity_inr).toLocaleString("en-IN");
+      document.getElementById("kpiEquityUsd").textContent = "~$" + Number(p.equity_usd).toLocaleString("en-US", {{minimumFractionDigits:2, maximumFractionDigits:2}});
+      document.getElementById("kpiCashInr").textContent = "₹" + Math.round(p.delta_cash_inr).toLocaleString("en-IN") + " / ₹" + Math.round(p.shark_cash_inr).toLocaleString("en-IN");
+      document.getElementById("kpiCashUsd").textContent = "$" + Number(p.delta_cash_usd).toFixed(2) + " / $" + Number(p.shark_cash_usd).toFixed(2);
+
+      const unInr = document.getElementById("kpiUnInr");
+      unInr.textContent = fmtInr(p.unrealized_pnl_inr);
+      unInr.style.color = p.unrealized_pnl_inr >= 0 ? "var(--green)" : "var(--red)";
+      document.getElementById("kpiUnUsd").textContent = fmtUsd(p.unrealized_pnl_usd);
+
+      const reInr = document.getElementById("kpiReInr");
+      reInr.textContent = fmtInr(p.realized_pnl_inr);
+      reInr.style.color = p.realized_pnl_inr >= 0 ? "var(--green)" : "var(--red)";
+      document.getElementById("kpiReUsd").textContent = fmtUsd(p.realized_pnl_usd);
+
+      const isWorst = (p.config && p.config.mtm_mode === "WORST_CASE");
+      const altLabel = isWorst ? "Mark" : "Worst";
+
       const openBody = document.getElementById("openBody");
-      if (!p.open_positions.length) {{
-        openBody.innerHTML = `<tr><td colspan="9" style="text-align:center; color:var(--muted);">No open paper trades yet.</td></tr>`;
+      if (!p.open_positions || p.open_positions.length === 0) {{
+        openBody.innerHTML = '<tr><td colspan="9" style="color:var(--muted); text-align:center;">No open paper positions.</td></tr>';
       }} else {{
-        openBody.innerHTML = p.open_positions.map(pos => {{
-          const liveD = isWorst ? pos.current_delta_bid : pos.current_delta_mark;
-          const liveS = pos.shark_decayed ? pos.shark_exit_usd : (isWorst ? pos.current_bybit_ask : pos.current_bybit_mark);
-          const altLabel = isWorst ? "Mark" : "Worst";
-          return `
-            <tr>
-              <td><strong>${{pos.asset}} ${{pos.type}} $${{Number(pos.strike).toLocaleString()}}</strong><br><span style="font-size:11px; color:var(--muted);">${{pos.expiry}} | ${{pos.opened_at}}</span></td>
-              <td style="font-size:11.5px; color:${{pos.shark_decayed ? 'var(--gold)' : 'var(--green)'}};">${{pos.status_note}}</td>
-              <td>${{pos.qty}} <br><span style="font-size:11px; color:var(--muted);">D:${{pos.delta_lots}} / CS:${{pos.cs_lots}}</span></td>
-              <td>$${{pos.entry_buy_usd.toFixed(2)}} / $${{pos.entry_sell_usd.toFixed(2)}}</td>
-              <td>$${{Number(liveD).toFixed(2)}} / $${{Number(liveS).toFixed(2)}}</td>
-              <td>${{fmtInr(pos.traded_amount_inr)}}<br><span style="font-size:11px; color:var(--muted);">$${{pos.traded_amount_usd.toFixed(2)}}</span></td>
-              <td class="${{pos.unrealized_inr >= 0 ? 'ret-high' : 'ret-neg'}}">${{fmtInr(pos.unrealized_inr)}} ($${{pos.unrealized_usd.toFixed(2)}})<br><span style="font-size:11px; color:var(--muted);">${{altLabel}}: ${{fmtInr(pos.alt_unrealized_inr)}}</span></td>
-              <td class="${{pos.roi_pct >= 0 ? 'ret-high' : 'ret-neg'}}"><strong>${{pos.roi_pct.toFixed(2)}}%</strong><br><span style="font-size:11px; color:var(--muted);">${{altLabel}}: ${{pos.alt_roi_pct.toFixed(2)}}%</span></td>
-              <td style="display:flex; gap:5px;">
-                <button class="mini" onclick="openGraph('${{pos.id}}')">📈 Graph (${{pos.history_count || 0}})</button>
-                <button class="mini danger" onclick="closeTrade('${{pos.id}}')">Close</button>
-              </td>
-            </tr>
-          `;
-        }}).join("");
+        openBody.innerHTML = p.open_positions.map(pos => `
+          <tr>
+            <td class="${{assetClass(pos.asset)}}">${{pos.asset}}</td>
+            <td>
+              ${{pos.expiry}} $${{pos.strike}} ${{pos.type}}
+              ${{pos.shark_settled ? '<div><span class="badge-decay">1:30PM DECAYED → WAITING DELTA 5:30PM</span></div>' : ''}}
+              ${{pos.hedge_strike ? '<div style="font-size:10.5px;color:#93c5fd;">Hedge Wing: $' + pos.hedge_strike + '</div>' : ''}}
+            </td>
+            <td>${{pos.qty}} (${{pos.delta_lots}} / ${{pos.cs_lots}})</td>
+            <td>₹${{Math.round(pos.traded_amount_inr || 0).toLocaleString("en-IN")}}<div style="color:var(--muted);font-size:11px;">$${{Number(pos.traded_amount_usd || 0).toFixed(2)}}</div></td>
+            <td>$${{pos.entry_buy_usd}} / $${{pos.entry_sell_usd}}</td>
+            <td>
+              $${{Number(isWorst ? pos.current_delta_bid : pos.current_delta_mark).toFixed(2)}} / $${{Number(isWorst ? pos.current_bybit_ask : pos.current_bybit_mark).toFixed(2)}}
+              <div style="color:var(--muted);font-size:10.5px;">${{isWorst ? 'Bid/Ask' : 'Mark'}}</div>
+            </td>
+            <td style="color:${{pos.unrealized_inr >= 0 ? 'var(--green)' : 'var(--red)'}}; font-weight:700;">
+              ${{fmtInr(pos.unrealized_inr)}} | ${{fmtUsd(pos.unrealized_usd)}}
+              <div style="color:var(--muted);font-size:11px;font-weight:400;">${{altLabel}}: ${{fmtInr(pos.alt_unrealized_inr || 0)}}</div>
+            </td>
+            <td style="color:${{(pos.roi_pct || 0) >= 0 ? 'var(--green)' : 'var(--red)'}}; font-weight:700;">
+              ${{Number(pos.roi_pct || 0).toFixed(2)}}%
+              <div style="color:var(--muted);font-size:11px;font-weight:400;">${{altLabel}}: ${{Number(pos.alt_roi_pct || 0).toFixed(2)}}%</div>
+            </td>
+            <td>
+              <button class="mini" onclick="openGraph('${{pos.id}}')">📈 Graph</button>
+              <button class="mini danger" onclick="closePaper('${{pos.id}}')">Close</button>
+            </td>
+          </tr>
+        `).join("");
       }}
 
       const closedBody = document.getElementById("closedBody");
-      if (!p.closed_trades.length) {{
-        closedBody.innerHTML = `<tr><td colspan="10" style="text-align:center; color:var(--muted);">No closed trades yet.</td></tr>`;
+      if (!p.closed_trades || p.closed_trades.length === 0) {{
+        closedBody.innerHTML = '<tr><td colspan="11" style="color:var(--muted); text-align:center;">No ended paper trades yet.</td></tr>';
       }} else {{
         closedBody.innerHTML = p.closed_trades.map(t => `
           <tr>
-            <td style="font-size:11.5px;">${{t.closed_at}}</td>
-            <td><strong>${{t.asset}} ${{t.type}} $${{Number(t.strike).toLocaleString()}}</strong><br><span style="font-size:11px; color:var(--muted);">${{t.expiry}}</span></td>
-            <td style="font-size:11.5px;">${{t.reason}}</td>
+            <td>${{t.closed_at}}</td>
+            <td class="${{assetClass(t.asset)}}">${{t.asset}}</td>
+            <td>${{t.expiry}} $${{t.strike}} ${{t.type}}</td>
             <td>${{t.qty}}</td>
-            <td>$${{t.entry_buy_usd.toFixed(2)}} / $${{t.entry_sell_usd.toFixed(2)}}</td>
-            <td>$${{t.exit_delta_usd.toFixed(2)}} / $${{t.exit_shark_usd.toFixed(2)}}</td>
-            <td>${{fmtInr(t.traded_amount_inr || 0)}}<br><span style="font-size:11px; color:var(--muted);">$${{(t.traded_amount_usd || 0).toFixed(2)}}</span></td>
-            <td class="${{(t.roi_pct || 0) >= 0 ? 'ret-high' : 'ret-neg'}}"><strong>${{(t.roi_pct || 0).toFixed(2)}}%</strong></td>
-            <td class="${{t.realized_inr >= 0 ? 'ret-high' : 'ret-neg'}}">${{fmtInr(t.realized_inr)}} ($${{t.realized_usd.toFixed(2)}})</td>
+            <td style="font-size:11px;">${{t.reason}}</td>
+            <td>₹${{Math.round(t.traded_amount_inr || 0).toLocaleString("en-IN")}}<div style="color:var(--muted);font-size:11px;">$${{Number(t.traded_amount_usd || 0).toFixed(2)}}</div></td>
+            <td>$${{t.entry_buy_usd}}/$${{t.entry_sell_usd}} → $${{t.exit_delta_usd}}/$${{t.exit_shark_usd}}</td>
+            <td>$${{Number(t.total_fees_usd || 0).toFixed(2)}}</td>
+            <td style="color:${{t.realized_inr >= 0 ? 'var(--green)' : 'var(--red)'}}; font-weight:700;">${{fmtInr(t.realized_inr)}} | ${{fmtUsd(t.realized_usd)}}</td>
+            <td style="color:${{(t.roi_pct || 0) >= 0 ? 'var(--green)' : 'var(--red)'}}; font-weight:700;">${{Number(t.roi_pct || 0).toFixed(2)}}%</td>
             <td><button class="mini" onclick="openGraph('${{t.id}}')">📈 Graph</button></td>
           </tr>
         `).join("");
       }}
     }}
 
-    function scheduleNextPaper() {{
-      if (paperTimer) clearTimeout(paperTimer);
-      paperTimer = setTimeout(tickPaper, 2500);
-    }}
-
-    async function tickPaper() {{
-      if (paperInFlight) return;
-      if (paperTimer) {{ clearTimeout(paperTimer); paperTimer = null; }}
-      paperInFlight = true;
+    async function tickPaper(force = false) {{
+      clearTimeout(pollTimer);
       try {{
-        const res = await fetch("/api/paper/tick");
+        const res = await fetch("/api/paper/tick" + (force ? "?force=true" : ""));
         const data = await res.json();
-        document.getElementById("paperLatency").textContent = `${{data.latency_ms}}ms${{data.cache_hit ? ' [Cached]' : ''}}`;
-        document.getElementById("paperLastTick").textContent = data.timestamp_ist;
-        if (data.paper) renderPaper(data.paper);
+        document.getElementById("lastUpdate").textContent = `${{data.timestamp_utc}} (${{data.latency_ms}}ms${{data.cached ? ' Cached' : ''}})`;
+        const errBanner = document.getElementById("errorBanner");
+        if (data.errors && data.errors.length > 0) {{
+          errBanner.style.display = "block";
+          errBanner.textContent = data.errors.join(" | ");
+        }} else {{
+          errBanner.style.display = "none";
+        }}
+        renderPaper(data.paper);
       }} catch (e) {{
-        console.error(e);
+        document.getElementById("errorBanner").style.display = "block";
+        document.getElementById("errorBanner").textContent = "Paper tick error: " + e.message;
       }} finally {{
-        paperInFlight = false;
-        scheduleNextPaper();
+        pollTimer = setTimeout(() => tickPaper(false), 2500);
       }}
     }}
 
-    async function applyConfig(extra = {{}}) {{
-      const payload = {{
-        assets: document.getElementById("cfgAssets").value,
-        min_return_pct: parseFloat(document.getElementById("cfgMinRet").value) || 0,
-        max_open_trades: parseInt(document.getElementById("cfgMaxOpen").value) || 3,
-        liquidity_usage_pct: parseFloat(document.getElementById("cfgLiqPct").value) || 50,
-        max_alloc_pct: parseFloat(document.getElementById("cfgMaxAlloc").value) || 20,
-        delta_rate: parseFloat(document.getElementById("cfgDRate").value) || 85,
-        shark_rate: parseFloat(document.getElementById("cfgSRate").value) || 102,
-        mtm_mode: document.getElementById("cfgMtmMode").value,
-        delta_notional_pct: parseFloat(document.getElementById("cfgDNot").value) || 0.015,
-        delta_cap_pct: parseFloat(document.getElementById("cfgDCap").value) || 12.5,
-        shark_notional_pct: parseFloat(document.getElementById("cfgSNot").value) || 0.010,
-        shark_cap_pct: parseFloat(document.getElementById("cfgSCap").value) || 3.5,
-        gst_pct: parseFloat(document.getElementById("cfgGst").value) || 18,
-        short_margin_pct: parseFloat(document.getElementById("cfgMarginPct").value) || 10,
-        slippage_pct: parseFloat(document.getElementById("cfgSlipPct").value) || 0,
-        hedge_enabled: document.getElementById("cfgHedge").value === "true",
-        ...extra,
-      }};
-      const res = await fetch("/api/paper/config", {{
-        method: "POST", headers: {{"Content-Type": "application/json"}}, body: JSON.stringify(payload)
-      }});
+    async function closePaper(id) {{
+      const res = await fetch("/api/paper/close/" + encodeURIComponent(id), {{method: "POST"}});
       const data = await res.json();
-      if (data.paper) renderPaper(data.paper);
-    }}
-
-    function toggleAlgo() {{
-      const next = !(latestPaper && latestPaper.algo_enabled);
-      applyConfig({{algo_enabled: next}});
-    }}
-
-    async function closeTrade(id) {{
-      const res = await fetch(`/api/paper/close/${{id}}`, {{method: "POST"}});
-      const data = await res.json();
-      if (data.paper) renderPaper(data.paper);
-    }}
-
-    async function resetPaper() {{
-      if (!confirm("Reset paper account to ₹1,00,000 and clear positions?")) return;
-      const res = await fetch("/api/paper/reset", {{method: "POST", headers: {{"Content-Type": "application/json"}}, body: JSON.stringify({{starting_capital_inr: 100000}})}});
-      const data = await res.json();
-      if (data.paper) renderPaper(data.paper);
+      renderPaper(data.paper);
     }}
 
     async function openGraph(id) {{
-      const modal = document.getElementById("graphModal");
-      document.getElementById("graphTitle").textContent = "Loading trade history...";
-      document.getElementById("graphSvgWrap").innerHTML = "";
-      modal.style.display = "flex";
-      const res = await fetch(`/api/paper/history/${{id}}`);
-      const data = await res.json();
-      if (!data.ok) {{
-        document.getElementById("graphTitle").textContent = "History unavailable";
-        return;
-      }}
-      const pts = data.pnl_history || [];
-      document.getElementById("graphTitle").textContent = `${{data.asset}} ${{data.type}} $${{Number(data.strike).toLocaleString()}} (${{data.expiry}}) — ${{pts.length}} pts`;
-      document.getElementById("graphStats").innerHTML = `
-        <span>Traded Amt: <strong>${{fmtInr(data.traded_amount_inr || 0)}}</strong> (Buy: ${{fmtInr(data.buy_cost_inr || 0)}} + Margin: ${{fmtInr(data.margin_locked_inr || 0)}})</span>
-        <span class="ret-high">MFE (Max Profit): <strong>${{fmtInr(data.max_profit_inr || 0)}}</strong></span>
-        <span class="ret-neg">MAE (Max Loss): <strong>${{fmtInr(data.max_loss_inr || 0)}}</strong></span>
-      `;
+      const res = await fetch("/api/paper/history/" + encodeURIComponent(id));
+      const d = await res.json();
+      if (!d.ok) {{ alert(d.message || "History not found"); return; }}
+      const tr = d.trade;
+      document.getElementById("graphTitle").textContent = `${{tr.asset}} ${{tr.expiry}} $${{tr.strike}} ${{tr.type}} (Qty: ${{tr.qty}})`;
+      document.getElementById("graphMeta").innerHTML =
+        `Traded Amt: <strong>₹${{Math.round(tr.traded_amount_inr).toLocaleString("en-IN")}}</strong> (Buy ₹${{Math.round(tr.buy_cost_inr).toLocaleString("en-IN")}} + Margin ₹${{Math.round(tr.margin_locked_inr).toLocaleString("en-IN")}}) &nbsp;|&nbsp; MFE: <strong style="color:var(--green);">${{fmtInr(tr.max_profit_inr)}}</strong> &nbsp;|&nbsp; MAE: <strong style="color:var(--red);">${{fmtInr(tr.max_drawdown_inr)}}</strong> &nbsp;|&nbsp; Points: ${{tr.pnl_history.length}}`;
+      const pts = tr.pnl_history || [];
+      const wrap = document.getElementById("graphSvgWrap");
       if (pts.length < 2) {{
-        document.getElementById("graphSvgWrap").innerHTML = `<div style="padding:20px; text-align:center; color:var(--muted);">Waiting for at least 2 price ticks...</div>`;
-        return;
+        wrap.innerHTML = '<div style="color:var(--muted);padding:20px;text-align:center;">Collecting timeline points...</div>';
+      }} else {{
+        const W = 800, H = 240, pad = 28;
+        const vals = pts.map(p => p.inr);
+        const mn = Math.min(...vals, 0), mx = Math.max(...vals, 0);
+        const span = Math.max(mx - mn, 1);
+        const xy = pts.map((p, i) => [
+          pad + (i / (pts.length - 1)) * (W - 2 * pad),
+          H - pad - ((p.inr - mn) / span) * (H - 2 * pad)
+        ]);
+        const poly = xy.map(c => c[0].toFixed(1) + "," + c[1].toFixed(1)).join(" ");
+        const zeroY = H - pad - ((0 - mn) / span) * (H - 2 * pad);
+        const lastColor = vals[vals.length - 1] >= 0 ? "#22c55e" : "#ef4444";
+        wrap.innerHTML = `<svg viewBox="0 0 ${{W}} ${{H}}" style="width:100%;height:auto;">
+          <line x1="${{pad}}" y1="${{zeroY.toFixed(1)}}" x2="${{W - pad}}" y2="${{zeroY.toFixed(1)}}" stroke="#334155" stroke-dasharray="4,4"/>
+          <polyline fill="none" stroke="${{lastColor}}" stroke-width="2.5" points="${{poly}}"/>
+          <text x="${{pad}}" y="16" fill="#8b9bb4" font-size="11">Max: ${{fmtInr(mx)}} | Min: ${{fmtInr(mn)}} | Start: ${{pts[0].t}} | End: ${{pts[pts.length-1].t}} IST</text>
+        </svg>`;
       }}
-      const W = 760, H = 240, pad = 28;
-      const vals = pts.map(p => p.u);
-      const minV = Math.min(0, ...vals), maxV = Math.max(1, ...vals);
-      const span = (maxV - minV) || 1;
-      const coords = pts.map((p, i) => {{
-        const x = pad + (i / (pts.length - 1)) * (W - 2 * pad);
-        const y = H - pad - ((p.u - minV) / span) * (H - 2 * pad);
-        return `${{x.toFixed(1)}},${{y.toFixed(1)}}`;
-      }}).join(" ");
-      const zeroY = H - pad - ((0 - minV) / span) * (H - 2 * pad);
-      document.getElementById("graphSvgWrap").innerHTML = `
-        <svg viewBox="0 0 ${{W}} ${{H}}" style="width:100%; height:auto;">
-          <line x1="${{pad}}" y1="${{zeroY.toFixed(1)}}" x2="${{W - pad}}" y2="${{zeroY.toFixed(1)}}" stroke="#334155" stroke-dasharray="4 4" />
-          <polyline fill="none" stroke="#f5b731" stroke-width="2" points="${{coords}}" />
-          <text x="${{pad}}" y="16" fill="#8b9bb4" font-size="11">Max: ${{fmtInr(maxV)}} | Start: ${{pts[0].t}}</text>
-          <text x="${{pad}}" y="${{H - 6}}" fill="#8b9bb4" font-size="11">Min: ${{fmtInr(minV)}} | Latest: ${{pts[pts.length - 1].t}}</text>
-        </svg>
-      `;
+      document.getElementById("graphModal").style.display = "flex";
+    }}
+    function closeGraph() {{ document.getElementById("graphModal").style.display = "none"; }}
+
+    async function pushAlgoConfig(toggleState) {{
+      const payload = {{
+        algo_enabled: toggleState !== undefined ? toggleState : algoEnabled,
+        mtm_mode: document.getElementById("algoMtmMode").value,
+        assets: document.getElementById("algoAssets").value,
+        min_return_pct: parseFloat(document.getElementById("algoMinReturn").value) || 50,
+        liquidity_usage_pct: parseFloat(document.getElementById("algoLiqPct").value) || 50,
+        max_alloc_pct: parseFloat(document.getElementById("algoMaxAlloc").value) || 20,
+        max_open_trades: parseInt(document.getElementById("algoMaxTrades").value) || 5,
+        min_qty: parseFloat(document.getElementById("algoMinQty").value) || 0.01,
+        delta_rate: parseFloat(document.getElementById("algoDeltaRate").value) || 85,
+        shark_rate: parseFloat(document.getElementById("algoSharkRate").value) || 102,
+        short_margin_pct: parseFloat(document.getElementById("algoShortMargin").value) ?? 10,
+        slippage_pct: parseFloat(document.getElementById("algoSlippage").value) || 0,
+        fee_per_leg_usd: parseFloat(document.getElementById("algoFee").value) || 0,
+        hedge_enabled: document.getElementById("algoHedgeEnabled").value === "true",
+        hedge_otm_pct: parseFloat(document.getElementById("algoHedgeOtm").value) || 10,
+        hedge_max_cost_pct: parseFloat(document.getElementById("algoHedgeCost").value) || 20,
+      }};
+      const res = await fetch("/api/paper/config", {{
+        method: "POST",
+        headers: {{"Content-Type": "application/json"}},
+        body: JSON.stringify(payload)
+      }});
+      const data = await res.json();
+      renderPaper(data.paper);
     }}
 
-    function closeGraph() {{
-      document.getElementById("graphModal").style.display = "none";
-    }}
+    document.getElementById("depositBtn").addEventListener("click", async () => {{
+      const amt = parseFloat(document.getElementById("depositAmt").value) || 0;
+      const target = document.getElementById("depositTarget").value;
+      const res = await fetch("/api/paper/deposit", {{
+        method: "POST",
+        headers: {{"Content-Type": "application/json"}},
+        body: JSON.stringify({{amount_inr: amt, target: target}})
+      }});
+      const data = await res.json();
+      const toast = document.getElementById("toastBanner");
+      if (!data.ok) {{
+        alert(data.message);
+      }} else {{
+        toast.style.display = "block";
+        toast.textContent = data.message;
+        renderPaper(data.paper);
+      }}
+    }});
 
-    tickPaper();
+    document.getElementById("algoMtmMode").addEventListener("change", () => pushAlgoConfig(algoEnabled));
+    document.getElementById("toggleAlgoBtn").addEventListener("click", () => pushAlgoConfig(!algoEnabled));
+    document.getElementById("saveAlgoBtn").addEventListener("click", () => pushAlgoConfig(algoEnabled));
+    document.getElementById("exportCsvBtn").addEventListener("click", () => {{ window.location.href = "/api/paper/export"; }});
+    document.getElementById("resetPaperBtn").addEventListener("click", async () => {{
+      const res = await fetch("/api/paper/reset", {{
+        method: "POST",
+        headers: {{"Content-Type": "application/json"}},
+        body: JSON.stringify({{starting_capital_inr: 10000000, shark_split_pct: 75}})
+      }});
+      const data = await res.json();
+      configSynced = false;
+      renderPaper(data.paper);
+    }});
+
+    tickPaper(false);
   </script>
 </body>
 </html>
@@ -2198,69 +2277,62 @@ LIVE_HTML = f"""<!DOCTYPE html>
   <div class="container">
     <header>
       <div style="display:flex; align-items:center; gap:18px; flex-wrap:wrap;">
-        <h1>Gold Detector v6 — Live API Vault</h1>
+        <h1>Gold Detector v6</h1>
         <div class="nav">
           <a href="/">1. Live Scanner</a>
           <a href="/paper">2. Paper Trading Algo</a>
           <a href="/live" class="active">3. Live API Vault</a>
         </div>
       </div>
+      <div class="status"><span id="vaultBadge">Checking vault...</span></div>
     </header>
 
-    <div class="card" style="max-width:620px;">
-      <h3 style="margin-top:0;">PIN-Protected Exchange API Keys</h3>
-      <p style="font-size:12.5px; color:var(--muted);">Default PIN is <strong>1234</strong>. Keys are stored only on your Oracle Cloud server in <code>live_vault.json</code>.</p>
-      <div class="controls">
-        <div class="field"><label>Current PIN</label><input type="password" id="vaultPin" value="1234" style="width:110px;"></div>
-        <button class="primary" onclick="unlockVault()">Unlock / Check Status</button>
-      </div>
-      <div id="vaultStatus" style="font-size:12.5px; margin-bottom:12px; color:var(--gold);">Locked — enter PIN to view status.</div>
-      <div class="controls">
-        <div class="field" style="flex:1; min-width:220px;"><label>Delta API Key</label><input type="password" id="dKey" placeholder="Delta API Key"></div>
-        <div class="field" style="flex:1; min-width:220px;"><label>Delta API Secret</label><input type="password" id="dSec" placeholder="Delta API Secret"></div>
-      </div>
-      <div class="controls">
-        <div class="field" style="flex:1; min-width:220px;"><label>Bybit API Key</label><input type="password" id="bKey" placeholder="Bybit API Key"></div>
-        <div class="field" style="flex:1; min-width:220px;"><label>Bybit API Secret</label><input type="password" id="bSec" placeholder="Bybit API Secret"></div>
-      </div>
-      <div class="controls">
-        <div class="field"><label>New PIN (optional)</label><input type="password" id="newPin" placeholder="Leave blank"></div>
-        <button class="primary" onclick="saveVault()">Save API Keys</button>
+    <div id="vaultToast" class="toast"></div>
+    <div id="vaultErr" class="error-banner"></div>
+
+    <div class="card" style="max-width:640px;">
+      <h3 style="margin-top:0; font-size:16px;">PIN-Protected Exchange API Vault</h3>
+      <p style="font-size:12.5px; color:var(--muted);">API keys are stored locally on your Oracle Cloud server in <code>live_vault.json</code> and masked in the UI.</p>
+      <div class="controls" style="flex-direction:column; align-items:stretch;">
+        <div class="field"><label>Vault PIN (min 4 chars)</label><input id="vPin" type="password" placeholder="Enter PIN" /></div>
+        <div class="field"><label>Delta Exchange API Key</label><input id="vDeltaKey" type="text" placeholder="Optional update" /></div>
+        <div class="field"><label>Delta Exchange API Secret</label><input id="vDeltaSec" type="password" placeholder="Optional update" /></div>
+        <div class="field"><label>Bybit / Shark API Key</label><input id="vBybitKey" type="text" placeholder="Optional update" /></div>
+        <div class="field"><label>Bybit / Shark API Secret</label><input id="vBybitSec" type="password" placeholder="Optional update" /></div>
+        <button id="saveVaultBtn" class="primary">Save / Update Vault</button>
       </div>
     </div>
   </div>
-
   <script>
-    async function unlockVault() {{
-      const pin = document.getElementById("vaultPin").value;
-      const res = await fetch(`/api/live/status?pin=${{encodeURIComponent(pin)}}`);
-      const data = await res.json();
-      const el = document.getElementById("vaultStatus");
-      if (!data.ok) {{
-        el.textContent = "Invalid PIN.";
-        el.style.color = "var(--red)";
-      }} else {{
-        el.textContent = `Unlocked! Delta Key: ${{data.delta_key_masked || 'Not set'}} | Bybit Key: ${{data.bybit_key_masked || 'Not set'}}`;
-        el.style.color = "var(--green)";
-      }}
+    async function loadVaultStatus() {{
+      const res = await fetch("/api/live/status");
+      const d = await res.json();
+      document.getElementById("vaultBadge").textContent =
+        `PIN: ${{d.pin_set ? 'Set' : 'Not Set'}} | Delta: ${{d.delta_configured ? d.delta_key_masked : 'Empty'}} | Bybit: ${{d.bybit_configured ? d.bybit_key_masked : 'Empty'}}`;
     }}
-    async function saveVault() {{
+    document.getElementById("saveVaultBtn").addEventListener("click", async () => {{
       const res = await fetch("/api/live/save", {{
         method: "POST",
         headers: {{"Content-Type": "application/json"}},
         body: JSON.stringify({{
-          pin: document.getElementById("vaultPin").value,
-          delta_key: document.getElementById("dKey").value,
-          delta_secret: document.getElementById("dSec").value,
-          bybit_key: document.getElementById("bKey").value,
-          bybit_secret: document.getElementById("bSec").value,
-          new_pin: document.getElementById("newPin").value,
-        }}),
+          pin: document.getElementById("vPin").value,
+          delta_key: document.getElementById("vDeltaKey").value,
+          delta_secret: document.getElementById("vDeltaSec").value,
+          bybit_key: document.getElementById("vBybitKey").value,
+          bybit_secret: document.getElementById("vBybitSec").value,
+        }})
       }});
-      const data = await res.json();
-      alert(data.message || "Saved");
-      unlockVault();
-    }}
+      const d = await res.json();
+      const ok = document.getElementById("vaultToast");
+      const err = document.getElementById("vaultErr");
+      if (d.ok) {{
+        err.style.display = "none"; ok.style.display = "block"; ok.textContent = d.message;
+        loadVaultStatus();
+      }} else {{
+        ok.style.display = "none"; err.style.display = "block"; err.textContent = d.message;
+      }}
+    }});
+    loadVaultStatus();
   </script>
 </body>
 </html>
@@ -2283,5 +2355,5 @@ def live_page() -> HTMLResponse:
 
 
 if __name__ == "__main__":
-    print("Starting Gold Detector v6 on port 8000", flush=True)
+    print("Starting Gold Detector v6 on port 8000 ...")
     uvicorn.run(app, host="0.0.0.0", port=8000)
