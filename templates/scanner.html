@@ -119,7 +119,7 @@
       <div class="card"><div class="stat-label">Bybit Contracts</div><div class="stat-val" id="statBybit">0</div></div>
       <div class="card"><div class="stat-label">Matched Opportunities</div><div class="stat-val pos" id="statMatched">0</div></div>
       <div class="card"><div class="stat-label">Best Trading Hour (IST)</div><div class="stat-val" style="color:var(--gold);" id="statBestHour">—</div></div>
-      <div class="card"><div class="stat-label">Unique GOOD 50%+ (≤14d)</div><div class="stat-val" id="statUnique">0</div></div>
+      <div class="card"><div class="stat-label">Unique GOOD 50%+ (<14d)</div><div class="stat-val" id="statUnique">0</div></div>
       <div class="card"><div class="stat-label">Avg Window Duration</div><div class="stat-val" id="statAvgDur">0s</div></div>
     </div>
 
@@ -127,7 +127,7 @@
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:8px;">
         <div>
           <h3 style="margin:0; font-size:15px;">24-Hour ROI Activity (IST) — Anti-Flicker Session View</h3>
-          <div style="font-size:11.5px; color:var(--muted); margin-top:2px;">Counts ONLY <strong>GOOD</strong> liquidity trades expiring within <strong>14 days</strong> • Peak Tier only (no double counting)</div>
+          <div style="font-size:11.5px; color:var(--muted); margin-top:2px;">Counts ONLY <strong>GOOD</strong> liquidity trades expiring under <strong>2 weeks (&lt; 14 days)</strong> • Peak Tier only (no double counting)</div>
         </div>
         <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
           <button class="pill-btn active" id="roiAssetALL" onclick="setRoiAsset('ALL')">ALL</button>
@@ -173,10 +173,20 @@
 
     <div class="card">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
-        <h3 style="margin:0; font-size:15px;">Grouped Opportunity Sessions (GOOD Quality, ≤14 Days, 5-Min Cooldown)</h3>
-        <div id="sessionFilterBadge" style="display:none; font-size:12px;">
-          <span class="badge" id="sessionFilterLabel"></span>
-          <button class="pill-btn" style="margin-left:6px;" onclick="clearExpiryFilter()">Show All Expiries</button>
+        <h3 style="margin:0; font-size:15px;">Grouped Opportunity Sessions (GOOD Quality, Under 2 Weeks (&lt; 14d), ≥ 150% ROI, 5-Min Cooldown)</h3>
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+          <label style="margin:0; font-size:12px;">ROI Filter:</label>
+          <select id="sessionRoiFilter" onchange="renderRoiSection()" style="padding:5px 8px; font-size:12px;">
+            <option value="150_PLUS" selected>All ≥ 150% ROI</option>
+            <option value="150_ONLY">Only 150%+ Tier (150%–199%)</option>
+            <option value="200_PLUS">≥ 200% ROI</option>
+            <option value="300_PLUS">≥ 300% ROI</option>
+            <option value="400_PLUS">≥ 400% ROI</option>
+          </select>
+          <div id="sessionFilterBadge" style="display:none; font-size:12px;">
+            <span class="badge" id="sessionFilterLabel"></span>
+            <button class="pill-btn" style="margin-left:6px;" onclick="clearExpiryFilter()">Show All Expiries</button>
+          </div>
         </div>
       </div>
       <div style="overflow-x:auto;">
@@ -340,11 +350,20 @@
       if (rs.hours_24) renderBars24(rs.hours_24);
 
       const filterBadge = document.getElementById("sessionFilterBadge");
-      let shownSess = filteredByAsset;
+      const roiMode = (document.getElementById("sessionRoiFilter") || {}).value || "150_PLUS";
+      let shownSess = filteredByAsset.filter(s => {
+        const pk = Number(s.peak_roi || 0);
+        if (pk < 150) return false; // Never add < 150% ROI to Grouped Opportunity Sessions
+        if (roiMode === "150_ONLY") return pk >= 150 && pk < 200;
+        if (roiMode === "200_PLUS") return pk >= 200;
+        if (roiMode === "300_PLUS") return pk >= 300;
+        if (roiMode === "400_PLUS") return pk >= 400;
+        return true;
+      });
       if (selectedExpiryFilter) {
-        shownSess = filteredByAsset.filter(s => s.expiry === selectedExpiryFilter);
+        shownSess = shownSess.filter(s => s.expiry === selectedExpiryFilter);
         document.getElementById("sessionFilterLabel").textContent = "Filtered: " + selectedExpiryFilter;
-        filterBadge.style.display = "block";
+        filterBadge.style.display = "inline-block";
       } else {
         filterBadge.style.display = "none";
       }
