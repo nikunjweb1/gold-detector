@@ -364,13 +364,15 @@ def _tier_for_roi(roi: float) -> Optional[str]:
 
 class ROISessionTracker:
     """
-    Eliminates duplicate/flickering opportunity logs:
+    Persistent 24/7 ROI Opportunity Session Tracker (no midnight wipe):
+    - Keeps rolling 14-day history across midnight & server restarts/deployments.
+    - Auto-migrates legacy sessions in roi_stats.json (extracting asset/expiry if missing).
     - Only counts GOOD liquidity trades (ignores MODERATE and THIN).
-    - Only counts near-term expiries under 2 weeks (0 <= days_left <= 14).
-    - 5-minute cooldown: same contract reappearing within 300s updates the existing session.
-    - 5% hysteresis buffer: prevents 99.8% <-> 100.2% bouncing from creating new entries.
-    - Option A (Peak Tier only): each session is counted once in its highest achieved tier.
+    - Only counts near-term expiries under 2 weeks (0 <= days_left < 14).
+    - 5-minute cooldown + 5% hysteresis buffer + Option A (Peak Tier only).
     """
+
+    RETENTION_SEC = 14 * 86400
 
     def __init__(self, cooldown_sec: int = 300) -> None:
         self.lock = threading.Lock()
@@ -379,13 +381,7 @@ class ROISessionTracker:
         self.date_ist: str = saved.get("date_ist") or ist_now().strftime("%Y-%m-%d")
         self.sessions: List[Dict[str, Any]] = saved.get("sessions") or []
         self.hourly_counts: Dict[str, Dict[str, int]] = saved.get("hourly_counts") or {}
-
-    def _roll_day_if_needed(self) -> None:
-        today = ist_now().strftime("%Y-%m-%d")
-        if today != self.date_ist:
-            self.date_ist = today
-            self.sessions = []
-            self.hourly_counts = {}
+        self._migrate_and_prune()
 
     @staticmethod
     def _days_left_ist(expiry_str: str) -> Optional[int]:
@@ -396,9 +392,83 @@ class ROISessionTracker:
         except Exception:
             return None
 
+    def _migrate_and_prune(self) -> None:
+        """Preserve old sessions across updates/midnight; backfill missing fields and prune >14d old."""
+        now_ts = time.time()
+        today = ist_now().strftime("%Y-%m-%d")
+        self.date_ist = today
+        kept: List[Dict[str, Any]] = []
+        changed = False
+
+        for s in self.sessions:
+            if not isinstance(s, dict):
+                changed = True
+                continue
+            last_ts = safe_float(s.get("last_seen_ts") or s.get("start_ts"), now_ts)
+            if (now_ts - last_ts) > self.RETENTION_SEC:
+                changed = True
+                continue
+
+            # Backfill asset & expiry from contract string like "ETH 2026-12-19 $1340 P"
+            contract = str(s.get("contract") or "")
+            parts = contract.split()
+            if not s.get("asset") and len(parts) >= 1:
+                s["asset"] = parts[0]
+                changed = True
+            if not s.get("expiry") and len(parts) >= 2 and re.match(r"^\d{4}-\d{2}-\d{2}$", parts[1]):
+                s["expiry"] = parts[1]
+                changed = True
+            if not s.get("liquidity_tier"):
+                s["liquidity_tier"] = "GOOD"
+                changed = True
+            if not s.get("date_ist"):
+                s["date_ist"] = today
+                changed = True
+            kept.append(s)
+
+        if len(kept) > 2000:
+            kept = kept[-2000:]
+            changed = True
+        self.sessions = kept
+        if changed:
+            self._rebuild_hourly_locked()
+            atomic_save_json(
+                "roi_stats.json",
+                {
+                    "date_ist": self.date_ist,
+                    "sessions": self.sessions,
+                    "hourly_counts": self.hourly_counts,
+                },
+            )
+
+    def _rebuild_hourly_locked(self) -> None:
+        new_hourly: Dict[str, Dict[str, int]] = {}
+        for s in self.sessions:
+            if str(s.get("liquidity_tier") or "").upper() != "GOOD":
+                continue
+            dl = self._days_left_ist(str(s.get("expiry") or ""))
+            if dl is None or dl < 0 or dl >= 14:
+                continue
+            hk = s.get("hour") or "00:00"
+            hb = new_hourly.setdefault(hk, {"total": 0, "max_tier": 0})
+            hb["total"] += 1
+            try:
+                t_num = int(str(s.get("peak_tier") or "0%+").replace("%+", ""))
+            except ValueError:
+                t_num = 0
+            if t_num > hb["max_tier"]:
+                hb["max_tier"] = t_num
+        self.hourly_counts = new_hourly
+
+    def _roll_day_if_needed(self) -> None:
+        today = ist_now().strftime("%Y-%m-%d")
+        if today != self.date_ist:
+            self._migrate_and_prune()
+
     def record_scan(self, rows: List[Dict[str, Any]]) -> None:
         now_dt = ist_now()
         now_ts = time.time()
+        today_str = now_dt.strftime("%Y-%m-%d")
         hour_key = now_dt.strftime("%H:00")
         hm = now_dt.strftime("%H:%M")
 
@@ -411,10 +481,10 @@ class ROISessionTracker:
                 if str(r.get("liquidity_tier") or "").upper() != "GOOD":
                     continue
 
-                # Filter 2: Only count near-term expiries under 2 weeks (0..14 days)
+                # Filter 2: Only count near-term expiries under 2 weeks (0..13 days)
                 expiry_str = str(r.get("expiry") or "")
                 days_left = self._days_left_ist(expiry_str)
-                if days_left is None or days_left < 0 or days_left > 14:
+                if days_left is None or days_left < 0 or days_left >= 14:
                     continue
 
                 roi = safe_float(r.get("return_pct"))
@@ -437,6 +507,7 @@ class ROISessionTracker:
                 ):
                     existing["last_seen_ts"] = now_ts
                     existing["end_time"] = hm
+                    existing["date_ist"] = today_str
                     existing["duration_sec"] = int(max(0, now_ts - existing["start_ts"]))
                     existing["liquidity_tier"] = "GOOD"
                     existing["expiry"] = expiry_str
@@ -454,6 +525,7 @@ class ROISessionTracker:
                         "expiry": expiry_str,
                         "days_left": days_left,
                         "liquidity_tier": "GOOD",
+                        "date_ist": today_str,
                         "start_ts": now_ts,
                         "last_seen_ts": now_ts,
                         "start_time": hm,
@@ -465,30 +537,12 @@ class ROISessionTracker:
                         "peak_tier": tier,
                     }
                     self.sessions.append(new_sess)
-                    if len(self.sessions) > 1000:
-                        self.sessions = self.sessions[-1000:]
+                    if len(self.sessions) > 2000:
+                        self.sessions = self.sessions[-2000:]
                     changed = True
 
             if changed:
-                # Rebuild hourly_counts strictly from valid GOOD + 0..14d sessions
-                new_hourly: Dict[str, Dict[str, int]] = {}
-                for s in self.sessions:
-                    if str(s.get("liquidity_tier") or "").upper() != "GOOD":
-                        continue
-                    dl = self._days_left_ist(str(s.get("expiry") or ""))
-                    if dl is None or dl < 0 or dl > 14:
-                        continue
-                    hk = s.get("hour") or "00:00"
-                    hb = new_hourly.setdefault(hk, {"total": 0, "max_tier": 0})
-                    hb["total"] += 1
-                    try:
-                        t_num = int(str(s.get("peak_tier") or "0%+").replace("%+", ""))
-                    except ValueError:
-                        t_num = 0
-                    if t_num > hb["max_tier"]:
-                        hb["max_tier"] = t_num
-                self.hourly_counts = new_hourly
-
+                self._rebuild_hourly_locked()
                 atomic_save_json(
                     "roi_stats.json",
                     {
@@ -512,7 +566,7 @@ class ROISessionTracker:
                     continue
                 exp = str(s.get("expiry") or "")
                 dl = self._days_left_ist(exp)
-                if dl is None or dl < 0 or dl > 14:
+                if dl is None or dl < 0 or dl >= 14:
                     continue
 
                 s_copy = dict(s)
@@ -576,7 +630,7 @@ class ROISessionTracker:
                 "hours_24": hours_24,
                 "expiry_matrix": expiry_matrix,
                 "best_expiry": best_expiry,
-                "sessions": list(reversed(valid_sessions[-250:])),
+                "sessions": list(reversed(valid_sessions[-500:])),
             }
 
 

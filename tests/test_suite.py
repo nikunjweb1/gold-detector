@@ -54,7 +54,7 @@ def run_tests() -> None:
     from datetime import timedelta
     from config import ist_now
     near_exp = (ist_now().date() + timedelta(days=2)).strftime("%Y-%m-%d")
-    far_exp = (ist_now().date() + timedelta(days=25)).strftime("%Y-%m-%d")
+    far_exp = (ist_now().date() + timedelta(days=14)).strftime("%Y-%m-%d")
     tracker = ROISessionTracker(cooldown_sec=300)
     sample_rows = [
         {"asset": "BTC", "expiry": near_exp, "strike": 90000.0, "type": "CALL", "return_pct": 220.0, "liquidity_tier": "GOOD"},
@@ -70,6 +70,32 @@ def run_tests() -> None:
     assert snap["expiry_matrix"][0]["tiers"]["200%+"] == 1
     assert sum(snap["expiry_matrix"][0]["tiers"].values()) == 1  # Option A: no double counting
     assert snap["best_expiry"]["expiry"] == near_exp
+
+    # Verify midnight date change does NOT wipe collected ROI sessions
+    tracker.date_ist = "2020-01-01"
+    snap_after_midnight = tracker.snapshot()
+    assert snap_after_midnight["unique_contracts"] == 1, "Midnight rollover should preserve active sessions"
+
+    # Verify legacy session backfill (missing asset/expiry/liquidity_tier)
+    from config import atomic_save_json
+    import time as _t
+    atomic_save_json("roi_stats.json", {
+        "date_ist": "2020-01-01",
+        "sessions": [{
+            "contract": f"ETH {near_exp} $1340 P",
+            "start_ts": _t.time() - 60,
+            "last_seen_ts": _t.time() - 10,
+            "start_time": "10:00",
+            "end_time": "10:01",
+            "hour": "10:00",
+            "duration_sec": 50,
+            "peak_roi": 180.0,
+            "worst_roi": 150.0,
+            "peak_tier": "150%+"
+        }]
+    })
+    migrated = ROISessionTracker(cooldown_sec=300).snapshot()
+    assert migrated["unique_contracts"] == 1, f"Expected legacy session to migrate, got {migrated}" 
 
     # 3. Options Paper Engine (₹1Cr + Add Money + MARK/WORST_CASE)
     PAPER_ENGINE.reset(10000000.0)
