@@ -24,7 +24,7 @@ from funding.scanner import compute_funding_rows, normalize_base_symbol
 from live_vault import LIVE_VAULT
 from main import app
 from options.paper_engine import PAPER_ENGINE
-from options.scanner import ROISessionTracker, compute_arbitrage_rows, compute_trade_breakdown
+from options.scanner import ROISessionTracker, compute_arbitrage_rows, compute_real_option_leg_fee, compute_trade_breakdown
 
 
 def run_tests() -> None:
@@ -105,6 +105,21 @@ def run_tests() -> None:
     assert p_snap["shark_cash_inr"] == 7500000.0
     PAPER_ENGINE.add_funds(1000000.0, target="SPLIT")
     assert PAPER_ENGINE.snapshot()["starting_capital_inr"] == 11000000.0
+
+    # 3b. Real-exchange option fee capping & 0-fee expiry
+    eth_fee = compute_real_option_leg_fee(qty=10.0, option_price_usd=0.50, spot_usd=3000.0, notional_fee_pct=0.015, premium_cap_pct=10.0, gst_pct=18.0)
+    assert eth_fee["capped_by_premium"] is True
+    assert abs(eth_fee["total_fee_usd"] - 0.59) < 1e-4
+    eth_pos = PAPER_ENGINE.open_manual({
+        "asset": "ETH", "type": "PUT", "strike": 1000.0, "expiry": near_exp,
+        "delta_symbol": "P-ETH-1000", "bybit_symbol": "ETH-1000-P",
+        "buy_price": 0.50, "sell_price": 2.41, "return_pct": 382.0, "spot": 3000.0, "suggested_qty": 10.0,
+    }, qty=10.0)
+    assert eth_pos is not None
+    assert abs(eth_pos["entry_fees_inr"] - 357.43) < 0.2
+    assert eth_pos["expected_profit_inr"] > 1600.0
+    closed_exp = PAPER_ENGINE.close_by_id(eth_pos["id"], reason="EXPIRY_530_IST")
+    assert closed_exp is not None and closed_exp["exit_fees_inr"] == 0.0
 
     # 4. Funding normalization (1h vs 8h, 1000x prefix)
     assert normalize_base_symbol("1000PEPE") == ("PEPE", 1000.0)

@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
 from config import atomic_save_json, ist_now, ist_str, load_json, safe_float
-from options.scanner import compute_arbitrage_rows, compute_trade_breakdown, get_cached_options_maps
+from options.scanner import compute_arbitrage_rows, compute_real_option_leg_fee, compute_trade_breakdown, get_cached_options_maps
 
 
 class OptionsPaperEngine:
@@ -36,7 +36,14 @@ class OptionsPaperEngine:
             "max_alloc_pct": 20.0,
             "delta_rate": 85.0,
             "shark_rate": 102.0,
-            "fee_per_leg_usd": 1.5,
+            "fee_per_leg_usd": 1.5,  # Legacy fallback only
+            "delta_fee_pct": 0.015,
+            "delta_cap_pct": 10.0,
+            "delta_gst_pct": 18.0,
+            "shark_fee_pct": 0.020,
+            "shark_cap_pct": 12.5,
+            "shark_gst_pct": 0.0,
+            "zero_fee_on_expiry": True,
             "mtm_mode": "MARK",  # MARK or WORST_CASE
         }
 
@@ -110,7 +117,9 @@ class OptionsPaperEngine:
             for k in (
                 "assets", "min_return_pct", "max_open_trades", "liquidity_usage_pct",
                 "min_qty", "max_alloc_pct", "delta_rate", "shark_rate", "fee_per_leg_usd",
-                "mtm_mode",
+                "delta_fee_pct", "delta_cap_pct", "delta_gst_pct",
+                "shark_fee_pct", "shark_cap_pct", "shark_gst_pct",
+                "zero_fee_on_expiry", "mtm_mode",
             ):
                 if k in updates and updates[k] is not None:
                     if k == "assets":
@@ -120,12 +129,40 @@ class OptionsPaperEngine:
                         self.config[k] = val if val in ("MARK", "WORST_CASE") else "MARK"
                     elif k == "max_open_trades":
                         self.config[k] = max(1, int(updates[k]))
+                    elif k == "zero_fee_on_expiry":
+                        self.config[k] = bool(updates[k])
                     else:
                         self.config[k] = float(updates[k])
             if "algo_enabled" in updates:
                 self.algo_enabled = bool(updates["algo_enabled"])
             self._save_locked()
             return dict(self.config)
+
+    def _leg_exit_fees(self, pos: Dict[str, Any], cur_d: float, cur_b: float, is_expiry: bool = False) -> Tuple[float, float, float, float]:
+        if is_expiry and pos.get("zero_fee_on_expiry", self.config.get("zero_fee_on_expiry", True)):
+            return 0.0, 0.0, 0.0, 0.0
+        qty = pos["qty"]
+        d_rate = pos["delta_rate"]
+        s_rate = pos["shark_rate"]
+        spot_usd = safe_float(pos.get("spot_usd"), 0.0)
+        if spot_usd > 0 or "delta_fee_pct" in pos:
+            df_usd = compute_real_option_leg_fee(
+                qty, cur_d, spot_usd,
+                safe_float(pos.get("delta_fee_pct"), self.config.get("delta_fee_pct", 0.015)),
+                safe_float(pos.get("delta_cap_pct"), self.config.get("delta_cap_pct", 10.0)),
+                safe_float(pos.get("delta_gst_pct"), self.config.get("delta_gst_pct", 18.0)),
+            )["total_fee_usd"]
+            sf_usd = compute_real_option_leg_fee(
+                qty, cur_b, spot_usd,
+                safe_float(pos.get("shark_fee_pct"), self.config.get("shark_fee_pct", 0.020)),
+                safe_float(pos.get("shark_cap_pct"), self.config.get("shark_cap_pct", 12.5)),
+                safe_float(pos.get("shark_gst_pct"), self.config.get("shark_gst_pct", 0.0)),
+            )["total_fee_usd"]
+        else:
+            legacy = safe_float(pos.get("fee_per_leg_usd"), 1.5) * qty
+            df_usd = legacy
+            sf_usd = legacy
+        return round(df_usd, 4), round(sf_usd, 4), round(df_usd * d_rate, 2), round(sf_usd * s_rate, 2)
 
     def _compute_mtm(
         self, pos: Dict[str, Any], cur_d_bid: float, cur_b_ask: float, d_mark: float = 0.0, b_mark: float = 0.0
@@ -142,14 +179,24 @@ class OptionsPaperEngine:
             d_val = cur_d_bid if cur_d_bid > 0 else pos["entry_buy_usd"]
             b_val = cur_b_ask if cur_b_ask > 0 else pos["entry_sell_usd"]
 
-        delta_mtm_inr = (d_val * qty * d_rate) - pos["buy_cost_inr"]
-        shark_mtm_inr = pos["sell_credit_inr"] - (b_val * qty * s_rate)
+        ex_d_usd, ex_s_usd, ex_d_inr, ex_s_inr = self._leg_exit_fees(pos, d_val, b_val, is_expiry=False)
+        est_exit_fee_inr = round(ex_d_inr + ex_s_inr, 2)
+        est_exit_fee_usd = round(ex_d_usd + ex_s_usd, 4)
+        pos["est_exit_fee_inr"] = est_exit_fee_inr
+        pos["est_exit_fee_usd"] = est_exit_fee_usd
+        pos["est_exit_fee_delta_inr"] = ex_d_inr
+        pos["est_exit_fee_shark_inr"] = ex_s_inr
+
+        delta_mtm_inr = (d_val * qty * d_rate) - pos["buy_cost_inr"] - ex_d_inr
+        shark_mtm_inr = pos["sell_credit_inr"] - (b_val * qty * s_rate) - ex_s_inr
         mtm_inr = delta_mtm_inr + shark_mtm_inr
 
+        entry_fees_usd = safe_float(pos.get("entry_fees_usd"), safe_float(pos.get("fee_per_leg_usd"), 1.5) * 2 * qty)
         mtm_usd = (
             (d_val - pos["entry_buy_usd"]) * qty
             + (pos["entry_sell_usd"] - b_val) * qty
-            - (pos["fee_per_leg_usd"] * 2 * qty)
+            - entry_fees_usd
+            - est_exit_fee_usd
         )
         return round(mtm_inr, 2), round(mtm_usd, 2), round(d_val, 2), round(b_val, 2)
 
@@ -158,7 +205,14 @@ class OptionsPaperEngine:
             return None
         d_rate = float(self.config["delta_rate"])
         s_rate = float(self.config["shark_rate"])
-        fee_usd = float(self.config["fee_per_leg_usd"])
+        spot_usd = safe_float(row.get("spot"), row["sell_price"] * 10)
+        d_fee_pct = float(self.config.get("delta_fee_pct", 0.015))
+        d_cap_pct = float(self.config.get("delta_cap_pct", 10.0))
+        d_gst_pct = float(self.config.get("delta_gst_pct", 18.0))
+        s_fee_pct = float(self.config.get("shark_fee_pct", 0.020))
+        s_cap_pct = float(self.config.get("shark_cap_pct", 12.5))
+        s_gst_pct = float(self.config.get("shark_gst_pct", 0.0))
+        zero_exp = bool(self.config.get("zero_fee_on_expiry", True))
 
         breakdown = compute_trade_breakdown(
             qty=qty,
@@ -166,11 +220,16 @@ class OptionsPaperEngine:
             sell_price_usd=row["sell_price"],
             delta_rate=d_rate,
             shark_rate=s_rate,
-            fee_per_leg_usd=fee_usd,
+            spot_usd=spot_usd,
+            delta_fee_pct=d_fee_pct,
+            delta_cap_pct=d_cap_pct,
+            delta_gst_pct=d_gst_pct,
+            shark_fee_pct=s_fee_pct,
+            shark_cap_pct=s_cap_pct,
+            shark_gst_pct=s_gst_pct,
         )
         buy_cost_inr = breakdown["buy_total_inr"]
         # 10% spot margin + option premium reserve on Shark/Bybit short leg
-        spot_usd = safe_float(row.get("spot"), row["sell_price"] * 10)
         margin_lock_inr = round(max(spot_usd * qty * s_rate * 0.10, breakdown["sell_gross_inr"] * 1.10), 2)
 
         if self.delta_cash_inr < buy_cost_inr or self.shark_cash_inr < margin_lock_inr:
@@ -188,18 +247,36 @@ class OptionsPaperEngine:
             "expiry": row["expiry"],
             "delta_symbol": row["delta_symbol"],
             "bybit_symbol": row["bybit_symbol"],
+            "spot_usd": round(spot_usd, 2),
             "qty": round(qty, 2),
             "entry_buy_usd": row["buy_price"],
             "entry_sell_usd": row["sell_price"],
             "entry_return_pct": row["return_pct"],
             "delta_rate": d_rate,
             "shark_rate": s_rate,
-            "fee_per_leg_usd": fee_usd,
+            "delta_fee_pct": d_fee_pct,
+            "delta_cap_pct": d_cap_pct,
+            "delta_gst_pct": d_gst_pct,
+            "shark_fee_pct": s_fee_pct,
+            "shark_cap_pct": s_cap_pct,
+            "shark_gst_pct": s_gst_pct,
+            "zero_fee_on_expiry": zero_exp,
+            "entry_fee_delta_usd": breakdown["fee_delta_usd"],
+            "entry_fee_shark_usd": breakdown["fee_shark_usd"],
+            "entry_fee_delta_inr": breakdown["fee_delta_inr"],
+            "entry_fee_shark_inr": breakdown["fee_shark_inr"],
+            "entry_fees_usd": breakdown["total_fees_usd"],
+            "entry_fees_inr": breakdown["total_fees_inr"],
+            "delta_fee_detail": breakdown["delta_fee_detail"],
+            "shark_fee_detail": breakdown["shark_fee_detail"],
+            "buy_gross_inr": breakdown["buy_gross_inr"],
+            "sell_gross_inr": breakdown["sell_gross_inr"],
             "buy_cost_inr": buy_cost_inr,
             "sell_credit_inr": breakdown["sell_net_inr"],
             "margin_locked_inr": margin_lock_inr,
             "expected_profit_inr": breakdown["net_profit_inr"],
             "expected_profit_usd": breakdown["net_profit_usd"],
+            "est_exit_fee_inr": 0.0,
             "mtm_inr": round(-breakdown["total_fees_inr"], 2),
             "mtm_usd": round(-breakdown["total_fees_usd"], 2),
             "cur_d_price": row["buy_price"],
@@ -233,17 +310,23 @@ class OptionsPaperEngine:
         qty = pos["qty"]
         d_rate = pos["delta_rate"]
         s_rate = pos["shark_rate"]
-        fee_usd = pos["fee_per_leg_usd"]
+        is_expiry = reason.startswith("EXPIRY_")
 
-        exit_d_inr = max(0.0, (cur_d * qty * d_rate) - (fee_usd * qty * d_rate))
-        exit_b_inr = max(0.0, (cur_b * qty * s_rate) + (fee_usd * qty * s_rate))
+        ex_d_usd, ex_s_usd, ex_d_inr, ex_s_inr = self._leg_exit_fees(pos, cur_d, cur_b, is_expiry=is_expiry)
+        exit_fees_inr = round(ex_d_inr + ex_s_inr, 2)
+        exit_fees_usd = round(ex_d_usd + ex_s_usd, 4)
+
+        exit_d_inr = max(0.0, (cur_d * qty * d_rate) - ex_d_inr)
+        exit_b_inr = max(0.0, (cur_b * qty * s_rate) + ex_s_inr)
 
         self.delta_cash_inr = round(self.delta_cash_inr + exit_d_inr, 2)
         self.shark_cash_inr = round(self.shark_cash_inr + pos["margin_locked_inr"] + pos["sell_credit_inr"] - exit_b_inr, 2)
 
         realized_inr = round((exit_d_inr - pos["buy_cost_inr"]) + (pos["sell_credit_inr"] - exit_b_inr), 2)
+        entry_fees_usd = safe_float(pos.get("entry_fees_usd"), safe_float(pos.get("fee_per_leg_usd"), 1.5) * 2 * qty)
+        entry_fees_inr = safe_float(pos.get("entry_fees_inr"), entry_fees_usd * ((d_rate + s_rate) / 2.0))
         realized_usd = round(
-            (cur_d - pos["entry_buy_usd"]) * qty + (pos["entry_sell_usd"] - cur_b) * qty - (fee_usd * 4 * qty),
+            (cur_d - pos["entry_buy_usd"]) * qty + (pos["entry_sell_usd"] - cur_b) * qty - entry_fees_usd - exit_fees_usd,
             2,
         )
 
@@ -251,6 +334,10 @@ class OptionsPaperEngine:
             **pos,
             "exit_d_usd": round(cur_d, 2),
             "exit_b_usd": round(cur_b, 2),
+            "exit_fee_delta_inr": ex_d_inr,
+            "exit_fee_shark_inr": ex_s_inr,
+            "exit_fees_inr": exit_fees_inr,
+            "total_fees_inr": round(entry_fees_inr + exit_fees_inr, 2),
             "realized_inr": realized_inr,
             "realized_usd": realized_usd,
             "close_reason": reason,

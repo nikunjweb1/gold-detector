@@ -164,6 +164,36 @@ def fetch_bybit_options(
     return combined, warnings
 
 
+def compute_real_option_leg_fee(
+    qty: float,
+    option_price_usd: float,
+    spot_usd: float,
+    notional_fee_pct: float = 0.015,
+    premium_cap_pct: float = 10.0,
+    gst_pct: float = 0.0,
+) -> Dict[str, Any]:
+    """
+    Real-exchange crypto options fee model:
+    Leg Fee ($) = min(Spot * Qty * NotionalFee%, OptionPrice * Qty * PremiumCap%) * (1 + GST%)
+    """
+    q = max(0.0, float(qty))
+    opt_p = max(0.0, float(option_price_usd))
+    sp = max(0.0, float(spot_usd))
+    notional_fee_usd = sp * q * (max(0.0, float(notional_fee_pct)) / 100.0)
+    cap_fee_usd = opt_p * q * (max(0.0, float(premium_cap_pct)) / 100.0)
+    base_fee_usd = min(notional_fee_usd, cap_fee_usd) if sp > 0 else cap_fee_usd
+    gst_usd = base_fee_usd * (max(0.0, float(gst_pct)) / 100.0)
+    total_fee_usd = base_fee_usd + gst_usd
+    return {
+        "notional_fee_usd": round(notional_fee_usd, 4),
+        "cap_fee_usd": round(cap_fee_usd, 4),
+        "base_fee_usd": round(base_fee_usd, 4),
+        "gst_usd": round(gst_usd, 4),
+        "total_fee_usd": round(total_fee_usd, 4),
+        "capped_by_premium": bool(sp > 0 and cap_fee_usd <= notional_fee_usd),
+    }
+
+
 def calculate_dynamic_trade_size(
     asset: str,
     delta_contracts_avail: float,
@@ -176,6 +206,10 @@ def calculate_dynamic_trade_size(
     delta_rate: float,
     shark_rate: float,
     fee_per_leg_usd: float = 1.5,
+    spot_usd: float = 0.0,
+    delta_fee_pct: float = 0.015,
+    delta_cap_pct: float = 10.0,
+    delta_gst_pct: float = 18.0,
 ) -> Dict[str, Any]:
     mult = delta_multiplier(asset)
     delta_units = delta_contracts_avail / mult
@@ -190,7 +224,11 @@ def calculate_dynamic_trade_size(
         tier = "THIN"
 
     raw_qty = bottleneck * (max(1.0, min(100.0, liquidity_usage_pct)) / 100.0)
-    unit_capital_inr = ((buy_price_usd + fee_per_leg_usd) * delta_rate) + max(sell_price_usd * shark_rate * 0.10, 1.0)
+    if spot_usd > 0:
+        unit_fee_usd = compute_real_option_leg_fee(1.0, buy_price_usd, spot_usd, delta_fee_pct, delta_cap_pct, delta_gst_pct)["total_fee_usd"]
+    else:
+        unit_fee_usd = min(fee_per_leg_usd, buy_price_usd * 0.125)
+    unit_capital_inr = ((buy_price_usd + unit_fee_usd) * delta_rate) + max(sell_price_usd * shark_rate * 0.10, 1.0)
     max_qty_by_cap = max_trade_inr / unit_capital_inr if unit_capital_inr > 0 else 0.0
 
     capped_qty = min(raw_qty, max_qty_by_cap)
@@ -213,14 +251,30 @@ def compute_trade_breakdown(
     sell_price_usd: float,
     delta_rate: float = 85.0,
     shark_rate: float = 102.0,
-    fee_per_leg_usd: float = 1.5,
-) -> Dict[str, float]:
+    fee_per_leg_usd: Optional[float] = None,
+    spot_usd: float = 0.0,
+    delta_fee_pct: float = 0.015,
+    delta_cap_pct: float = 10.0,
+    delta_gst_pct: float = 18.0,
+    shark_fee_pct: float = 0.020,
+    shark_cap_pct: float = 12.5,
+    shark_gst_pct: float = 0.0,
+) -> Dict[str, Any]:
     buy_gross_usd = buy_price_usd * qty
     sell_gross_usd = sell_price_usd * qty
-    fee_delta_usd = fee_per_leg_usd * qty
-    fee_shark_usd = fee_per_leg_usd * qty
-    total_fees_usd = fee_delta_usd + fee_shark_usd
 
+    if spot_usd > 0 or fee_per_leg_usd is None:
+        d_fee_info = compute_real_option_leg_fee(qty, buy_price_usd, spot_usd, delta_fee_pct, delta_cap_pct, delta_gst_pct)
+        s_fee_info = compute_real_option_leg_fee(qty, sell_price_usd, spot_usd, shark_fee_pct, shark_cap_pct, shark_gst_pct)
+        fee_delta_usd = d_fee_info["total_fee_usd"]
+        fee_shark_usd = s_fee_info["total_fee_usd"]
+    else:
+        fee_delta_usd = fee_per_leg_usd * qty
+        fee_shark_usd = fee_per_leg_usd * qty
+        d_fee_info = {"total_fee_usd": round(fee_delta_usd, 4), "capped_by_premium": False, "gst_usd": 0.0, "base_fee_usd": round(fee_delta_usd, 4), "notional_fee_usd": round(fee_delta_usd, 4), "cap_fee_usd": round(fee_delta_usd, 4)}
+        s_fee_info = {"total_fee_usd": round(fee_shark_usd, 4), "capped_by_premium": False, "gst_usd": 0.0, "base_fee_usd": round(fee_shark_usd, 4), "notional_fee_usd": round(fee_shark_usd, 4), "cap_fee_usd": round(fee_shark_usd, 4)}
+
+    total_fees_usd = fee_delta_usd + fee_shark_usd
     gross_spread_usd = sell_gross_usd - buy_gross_usd
     net_profit_usd = gross_spread_usd - total_fees_usd
 
@@ -238,7 +292,9 @@ def compute_trade_breakdown(
     return {
         "buy_gross_usd": round(buy_gross_usd, 2),
         "sell_gross_usd": round(sell_gross_usd, 2),
-        "total_fees_usd": round(total_fees_usd, 2),
+        "fee_delta_usd": round(fee_delta_usd, 4),
+        "fee_shark_usd": round(fee_shark_usd, 4),
+        "total_fees_usd": round(total_fees_usd, 4),
         "gross_spread_usd": round(gross_spread_usd, 2),
         "net_profit_usd": round(net_profit_usd, 2),
         "buy_gross_inr": round(buy_gross_inr, 2),
@@ -250,6 +306,8 @@ def compute_trade_breakdown(
         "sell_net_inr": round(sell_net_inr, 2),
         "fx_bonus_inr": round(fx_bonus_inr, 2),
         "net_profit_inr": round(net_profit_inr, 2),
+        "delta_fee_detail": d_fee_info,
+        "shark_fee_detail": s_fee_info,
     }
 
 
@@ -307,6 +365,7 @@ def compute_arbitrage_rows(
         if return_pct < min_return_pct:
             continue
 
+        spot_val = round(d["spot"] or b["spot"], 2)
         sizing = calculate_dynamic_trade_size(
             asset=asset,
             delta_contracts_avail=delta_avail,
@@ -319,6 +378,7 @@ def compute_arbitrage_rows(
             delta_rate=delta_rate,
             shark_rate=shark_rate,
             fee_per_leg_usd=fee_per_leg_usd,
+            spot_usd=spot_val,
         )
 
         rows.append({

@@ -71,9 +71,21 @@
           <div><label>Max Alloc %</label><input type="number" id="algoMaxAlloc" value="20" style="width:80px;" /></div>
           <div><label>Max Open</label><input type="number" id="algoMaxTrades" value="5" style="width:70px;" /></div>
           <div><label>Min Qty</label><input type="number" id="algoMinQty" value="0.01" step="0.01" style="width:75px;" /></div>
-          <div><label>Delta ₹/$</label><input type="number" id="algoDeltaRate" value="85" style="width:75px;" /></div>
-          <div><label>Shark ₹/$</label><input type="number" id="algoSharkRate" value="102" style="width:75px;" /></div>
-          <div><label>Fee/Leg $</label><input type="number" id="algoFee" value="1.5" step="0.1" style="width:75px;" /></div>
+          <div><label>Delta ₹/$</label><input type="number" id="algoDeltaRate" value="85" style="width:70px;" /></div>
+          <div><label>Shark ₹/$</label><input type="number" id="algoSharkRate" value="102" style="width:70px;" /></div>
+          <div><label>Delta Fee %</label><input type="number" id="algoDeltaFeePct" value="0.015" step="0.005" style="width:72px;" /></div>
+          <div><label>Delta Cap %</label><input type="number" id="algoDeltaCapPct" value="10" step="0.5" style="width:70px;" /></div>
+          <div><label>Delta GST %</label><input type="number" id="algoDeltaGstPct" value="18" step="1" style="width:68px;" /></div>
+          <div><label>Bybit/Shark Fee %</label><input type="number" id="algoSharkFeePct" value="0.02" step="0.005" style="width:82px;" /></div>
+          <div><label>Bybit Cap %</label><input type="number" id="algoSharkCapPct" value="12.5" step="0.5" style="width:72px;" /></div>
+          <div><label>Bybit GST %</label><input type="number" id="algoSharkGstPct" value="0" step="1" style="width:68px;" /></div>
+          <div>
+            <label>0 Fee Expiry</label>
+            <select id="algoZeroExp">
+              <option value="true" selected>Yes (Real)</option>
+              <option value="false">No</option>
+            </select>
+          </div>
           <div>
             <label>MTM Mode</label>
             <select id="algoMtmMode">
@@ -118,7 +130,7 @@
           <thead>
             <tr>
               <th>Contract</th><th>Qty</th><th>Entry Buy / Sell</th><th>Current D / B</th>
-              <th>Expected P&L</th><th>Live MTM (INR)</th><th>Mode</th><th>Opened</th><th>Actions</th>
+              <th>Entry Fees (₹)</th><th>Expected P&L</th><th>Live MTM (INR)</th><th>Mode</th><th>Opened</th><th>Actions</th>
             </tr>
           </thead>
           <tbody id="openBody"></tbody>
@@ -133,7 +145,7 @@
           <thead>
             <tr>
               <th>Contract</th><th>Qty</th><th>Entry Buy / Sell</th><th>Exit D / B</th>
-              <th>Realized P&L (INR)</th><th>Reason</th><th>Opened</th><th>Closed</th><th>Graph</th>
+              <th>Total Fees (₹)</th><th>Realized P&L (INR)</th><th>Reason</th><th>Opened</th><th>Closed</th><th>Actions</th>
             </tr>
           </thead>
           <tbody id="closedBody"></tbody>
@@ -153,10 +165,95 @@
     </div>
   </div>
 
+  <div id="calcModal" class="modal-bg" onclick="if(event.target===this) closeCalcModal()">
+    <div class="modal" style="width:min(780px, 95vw); max-height:90vh; overflow-y:auto;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <h3 style="margin:0;" id="calcModalTitle">🧮 Trade Calculation Breakdown</h3>
+        <button class="secondary" onclick="closeCalcModal()">Close</button>
+      </div>
+      <div id="calcModalBody" style="font-size:13px; line-height:1.6;"></div>
+    </div>
+  </div>
+
   <script>
     let algoEnabled = false;
     let latestPaper = null;
+    let configSyncedOnce = false;
     const fmt = v => "₹" + Number(v || 0).toLocaleString("en-IN", {maximumFractionDigits: 2});
+
+    function closeCalcModal() { document.getElementById("calcModal").style.display = "none"; }
+
+    function openCalcModal(id, isClosed) {
+      const list = isClosed ? (latestPaper.closed_trades || []) : (latestPaper.open_positions || []);
+      const t = list.find(x => x.id === id);
+      if (!t) return;
+      const qty = Number(t.qty || 0);
+      const dRate = Number(t.delta_rate || 85);
+      const sRate = Number(t.shark_rate || 102);
+      const spot = Number(t.spot_usd || 0);
+      const eBuy = Number(t.entry_buy_usd || 0);
+      const eSell = Number(t.entry_sell_usd || 0);
+
+      const buyGrossInr = t.buy_gross_inr ?? (eBuy * qty * dRate);
+      const sellGrossInr = t.sell_gross_inr ?? (eSell * qty * sRate);
+      const dFeeUsd = Number(t.entry_fee_delta_usd ?? t.fee_per_leg_usd ?? 0);
+      const sFeeUsd = Number(t.entry_fee_shark_usd ?? t.fee_per_leg_usd ?? 0);
+      const dFeeInr = Number(t.entry_fee_delta_inr ?? (dFeeUsd * dRate));
+      const sFeeInr = Number(t.entry_fee_shark_inr ?? (sFeeUsd * sRate));
+      const entryFeesInr = Number(t.entry_fees_inr ?? (dFeeInr + sFeeInr));
+
+      const dFeePct = t.delta_fee_pct ?? 0.015;
+      const dCapPct = t.delta_cap_pct ?? 10;
+      const dGstPct = t.delta_gst_pct ?? 18;
+      const sFeePct = t.shark_fee_pct ?? 0.02;
+      const sCapPct = t.shark_cap_pct ?? 12.5;
+      const sGstPct = t.shark_gst_pct ?? 0;
+
+      const curD = isClosed ? Number(t.exit_d_usd ?? eBuy) : Number(t.cur_d_price ?? eBuy);
+      const curB = isClosed ? Number(t.exit_b_usd ?? eSell) : Number(t.cur_b_price ?? eSell);
+      const exDFeeInr = isClosed ? Number(t.exit_fee_delta_inr ?? 0) : Number(t.est_exit_fee_delta_inr ?? 0);
+      const exSFeeInr = isClosed ? Number(t.exit_fee_shark_inr ?? 0) : Number(t.est_exit_fee_shark_inr ?? 0);
+      const exFeesInr = isClosed ? Number(t.exit_fees_inr ?? (exDFeeInr + exSFeeInr)) : Number(t.est_exit_fee_inr ?? (exDFeeInr + exSFeeInr));
+
+      const dLegValInr = curD * qty * dRate;
+      const sLegBuybackInr = curB * qty * sRate;
+      const dLegPnl = dLegValInr - Number(t.buy_cost_inr) - exDFeeInr;
+      const sLegPnl = Number(t.sell_credit_inr) - sLegBuybackInr - exSFeeInr;
+      const netVal = isClosed ? Number(t.realized_inr) : Number(t.mtm_inr);
+
+      document.getElementById("calcModalTitle").textContent = `🧮 ${t.asset} ${t.expiry} $${t.strike} ${t.type} (Qty: ${qty}${spot > 0 ? " | Spot: $" + spot : ""})`;
+      document.getElementById("calcModalBody").innerHTML = `
+        <div style="background:#0c121c; border:1px solid var(--border); border-radius:8px; padding:12px; margin-bottom:10px;">
+          <div style="color:var(--gold); font-weight:700; margin-bottom:6px;">1. Entry Buy Leg (Delta @ ₹${dRate}/$)</div>
+          <div>• Option Cost: ${qty} × $${eBuy} × ₹${dRate} = <strong>${fmt(buyGrossInr)}</strong></div>
+          <div>• Real-Exchange Fee: min(${dFeePct}% × Spot, ${dCapPct}% × Premium) + ${dGstPct}% GST = <strong>$${dFeeUsd.toFixed(4)} (${fmt(dFeeInr)})</strong></div>
+          <div>• Total Buy Cost: ${fmt(buyGrossInr)} + ${fmt(dFeeInr)} = <strong>${fmt(t.buy_cost_inr)}</strong></div>
+        </div>
+
+        <div style="background:#0c121c; border:1px solid var(--border); border-radius:8px; padding:12px; margin-bottom:10px;">
+          <div style="color:var(--gold); font-weight:700; margin-bottom:6px;">2. Entry Sell Leg (Bybit/Shark @ ₹${sRate}/$)</div>
+          <div>• Gross Option Credit: ${qty} × $${eSell} × ₹${sRate} = <strong>${fmt(sellGrossInr)}</strong></div>
+          <div>• Real-Exchange Fee: min(${sFeePct}% × Spot, ${sCapPct}% × Premium)${sGstPct > 0 ? " + " + sGstPct + "% GST" : ""} = <strong>$${sFeeUsd.toFixed(4)} (${fmt(sFeeInr)})</strong></div>
+          <div>• Net Sell Credit: ${fmt(sellGrossInr)} − ${fmt(sFeeInr)} = <strong>${fmt(t.sell_credit_inr)}</strong></div>
+          <div>• Margin Locked: max(10% Spot, 110% Premium) = <strong>${fmt(t.margin_locked_inr)}</strong></div>
+        </div>
+
+        <div style="background:#0c121c; border:1px solid var(--border); border-radius:8px; padding:12px; margin-bottom:10px;">
+          <div style="color:var(--green); font-weight:700; margin-bottom:6px;">3. Expected P&L (At Expiry — ₹0 Closing Fee)</div>
+          <div>• Net Sell Credit − Total Buy Cost = ${fmt(t.sell_credit_inr)} − ${fmt(t.buy_cost_inr)} = <strong class="${Number(t.expected_profit_inr) >= 0 ? 'pos' : 'neg'}">${fmt(t.expected_profit_inr)}</strong></div>
+          <div style="font-size:12px; color:var(--muted);">Total Entry Fees Paid: ${fmt(entryFeesInr)}</div>
+        </div>
+
+        <div style="background:#0c121c; border:1px solid var(--border); border-radius:8px; padding:12px;">
+          <div style="color:var(--blue); font-weight:700; margin-bottom:6px;">4. ${isClosed ? "Realized P&L (Closed: " + (t.close_reason || "") + ")" : "Live MTM (If Closed Right Now)"} @ D $${curD} / B $${curB}</div>
+          <div>• Delta Leg Value: (${qty} × $${curD} × ₹${dRate}) = ${fmt(dLegValInr)} → Leg P&L (after ${fmt(exDFeeInr)} exit fee): <strong class="${dLegPnl >= 0 ? 'pos' : 'neg'}">${fmt(dLegPnl)}</strong></div>
+          <div>• Bybit/Shark Buyback: (${qty} × $${curB} × ₹${sRate}) = ${fmt(sLegBuybackInr)} → Leg P&L (after ${fmt(exSFeeInr)} exit fee): <strong class="${sLegPnl >= 0 ? 'pos' : 'neg'}">${fmt(sLegPnl)}</strong></div>
+          <div>• ${isClosed ? "Actual Exit Fees" : "Estimated Early Exit Fees"}: <strong>${fmt(exFeesInr)}</strong></div>
+          <div style="margin-top:6px; padding-top:6px; border-top:1px solid var(--border);">• <strong>Net ${isClosed ? "Realized P&L" : "Live MTM"}:</strong> <strong class="${netVal >= 0 ? 'pos' : 'neg'}" style="font-size:15px;">${fmt(netVal)}</strong></div>
+        </div>
+      `;
+      document.getElementById("calcModal").style.display = "flex";
+    }
 
     function drawLineChart(canvasId, readoutId, pts, valKey, labelFn) {
       const canvas = document.getElementById(canvasId);
@@ -239,7 +336,8 @@
       btn.textContent = algoEnabled ? "Stop Paper Algo (ON)" : "Start Paper Algo (OFF)";
       btn.className = algoEnabled ? "red" : "green";
 
-      if (p.config) {
+      if (p.config && !configSyncedOnce) {
+        configSyncedOnce = true;
         document.getElementById("algoAssets").value = p.config.assets || "ALL";
         document.getElementById("algoMinReturn").value = p.config.min_return_pct ?? 50;
         document.getElementById("algoLiqPct").value = p.config.liquidity_usage_pct ?? 50;
@@ -248,7 +346,13 @@
         document.getElementById("algoMinQty").value = p.config.min_qty ?? 0.01;
         document.getElementById("algoDeltaRate").value = p.config.delta_rate ?? 85;
         document.getElementById("algoSharkRate").value = p.config.shark_rate ?? 102;
-        document.getElementById("algoFee").value = p.config.fee_per_leg_usd ?? 1.5;
+        document.getElementById("algoDeltaFeePct").value = p.config.delta_fee_pct ?? 0.015;
+        document.getElementById("algoDeltaCapPct").value = p.config.delta_cap_pct ?? 10;
+        document.getElementById("algoDeltaGstPct").value = p.config.delta_gst_pct ?? 18;
+        document.getElementById("algoSharkFeePct").value = p.config.shark_fee_pct ?? 0.02;
+        document.getElementById("algoSharkCapPct").value = p.config.shark_cap_pct ?? 12.5;
+        document.getElementById("algoSharkGstPct").value = p.config.shark_gst_pct ?? 0;
+        document.getElementById("algoZeroExp").value = String(p.config.zero_fee_on_expiry !== false);
         document.getElementById("algoMtmMode").value = p.config.mtm_mode || "MARK";
       }
 
@@ -256,41 +360,53 @@
 
       const openBody = document.getElementById("openBody");
       if (!p.open_positions || !p.open_positions.length) {
-        openBody.innerHTML = '<tr><td colspan="9" style="color:var(--muted); text-align:center;">No open paper positions. Turn on Paper Algo or send a trade from the Live Scanner page.</td></tr>';
+        openBody.innerHTML = '<tr><td colspan="10" style="color:var(--muted); text-align:center;">No open paper positions. Turn on Paper Algo or send a trade from the Live Scanner page.</td></tr>';
       } else {
-        openBody.innerHTML = p.open_positions.map(pos => `
+        openBody.innerHTML = p.open_positions.map(pos => {
+          const eFee = pos.entry_fees_inr ?? ((pos.fee_per_leg_usd || 0) * pos.qty * ((pos.delta_rate || 85) + (pos.shark_rate || 102)));
+          return `
           <tr>
             <td><strong>${pos.asset} ${pos.expiry} $${pos.strike} ${pos.type}</strong></td>
             <td>${pos.qty}</td>
             <td>$${pos.entry_buy_usd} / $${pos.entry_sell_usd}</td>
             <td>$${pos.cur_d_price} / $${pos.cur_b_price}</td>
-            <td>${fmt(pos.expected_profit_inr)}</td>
+            <td>${fmt(eFee)}</td>
+            <td class="${pos.expected_profit_inr >= 0 ? 'pos' : 'neg'}">${fmt(pos.expected_profit_inr)}</td>
             <td class="${pos.mtm_inr >= 0 ? 'pos' : 'neg'}">${fmt(pos.mtm_inr)}</td>
             <td>${pos.source_mode}</td>
             <td>${pos.opened_at}</td>
-            <td>
+            <td style="white-space:nowrap;">
+              <button class="secondary" onclick="openCalcModal('${pos.id}', false)">🧮 Calc</button>
               <button class="secondary" onclick="openTradeGraph('${pos.id}', false)">📈 Graph</button>
               <button class="red" onclick="closePaper('${pos.id}')">Close</button>
             </td>
-          </tr>`).join("");
+          </tr>`;
+        }).join("");
       }
 
       const closedBody = document.getElementById("closedBody");
       if (!p.closed_trades || !p.closed_trades.length) {
-        closedBody.innerHTML = '<tr><td colspan="9" style="color:var(--muted); text-align:center;">No closed paper trades yet.</td></tr>';
+        closedBody.innerHTML = '<tr><td colspan="10" style="color:var(--muted); text-align:center;">No closed paper trades yet.</td></tr>';
       } else {
-        closedBody.innerHTML = p.closed_trades.map(t => `
+        closedBody.innerHTML = p.closed_trades.map(t => {
+          const tFee = t.total_fees_inr ?? t.entry_fees_inr ?? 0;
+          return `
           <tr>
             <td><strong>${t.asset} ${t.expiry} $${t.strike} ${t.type}</strong></td>
             <td>${t.qty}</td>
             <td>$${t.entry_buy_usd} / $${t.entry_sell_usd}</td>
             <td>$${t.exit_d_usd} / $${t.exit_b_usd}</td>
+            <td>${fmt(tFee)}</td>
             <td class="${t.realized_inr >= 0 ? 'pos' : 'neg'}">${fmt(t.realized_inr)}</td>
             <td>${t.close_reason}</td>
             <td>${t.opened_at}</td>
             <td>${t.closed_at}</td>
-            <td><button class="secondary" onclick="openTradeGraph('${t.id}', true)">📈 Graph</button></td>
-          </tr>`).join("");
+            <td style="white-space:nowrap;">
+              <button class="secondary" onclick="openCalcModal('${t.id}', true)">🧮 Calc</button>
+              <button class="secondary" onclick="openTradeGraph('${t.id}', true)">📈 Graph</button>
+            </td>
+          </tr>`;
+        }).join("");
       }
     }
 
@@ -335,7 +451,13 @@
         min_qty: parseFloat(document.getElementById("algoMinQty").value) || 0.01,
         delta_rate: parseFloat(document.getElementById("algoDeltaRate").value) || 85,
         shark_rate: parseFloat(document.getElementById("algoSharkRate").value) || 102,
-        fee_per_leg_usd: parseFloat(document.getElementById("algoFee").value) || 1.5,
+        delta_fee_pct: parseFloat(document.getElementById("algoDeltaFeePct").value) || 0.015,
+        delta_cap_pct: parseFloat(document.getElementById("algoDeltaCapPct").value) || 10,
+        delta_gst_pct: parseFloat(document.getElementById("algoDeltaGstPct").value) || 0,
+        shark_fee_pct: parseFloat(document.getElementById("algoSharkFeePct").value) || 0.02,
+        shark_cap_pct: parseFloat(document.getElementById("algoSharkCapPct").value) || 12.5,
+        shark_gst_pct: parseFloat(document.getElementById("algoSharkGstPct").value) || 0,
+        zero_fee_on_expiry: document.getElementById("algoZeroExp").value === "true",
         mtm_mode: document.getElementById("algoMtmMode").value || "MARK",
       };
       const res = await fetch("/api/paper/config", {
