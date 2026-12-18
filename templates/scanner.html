@@ -183,6 +183,10 @@
             <option value="300_PLUS">≥ 300% ROI</option>
             <option value="400_PLUS">≥ 400% ROI</option>
           </select>
+          <label style="margin:0; font-size:12px;">Expiry Filter:</label>
+          <select id="sessionExpiryFilter" onchange="onSessionExpiryDropdownChange()" style="padding:5px 8px; font-size:12px;">
+            <option value="ALL">All Expiries</option>
+          </select>
           <div id="sessionFilterBadge" style="display:none; font-size:12px;">
             <span class="badge" id="sessionFilterLabel"></span>
             <button class="pill-btn" style="margin-left:6px;" onclick="clearExpiryFilter()">Show All Expiries</button>
@@ -205,6 +209,55 @@
     let latestRoiStats = {};
     let roiAssetFilter = "ALL";
     let selectedExpiryFilter = null;
+    const EXPIRY_STORAGE_KEY = "gd_known_session_expiries_v1";
+    let knownSessionExpiries = new Set();
+    try {
+      const savedExps = JSON.parse(localStorage.getItem(EXPIRY_STORAGE_KEY) || "[]");
+      if (Array.isArray(savedExps)) savedExps.forEach(e => { if (e && /^\d{4}-\d{2}-\d{2}$/.test(e)) knownSessionExpiries.add(e); });
+    } catch (e) {}
+    let lastRenderedExpiriesSig = "";
+
+    function syncExpiryDropdown(sessions, matrixRows) {
+      let added = false;
+      (sessions || []).forEach(s => {
+        if (s.expiry && /^\d{4}-\d{2}-\d{2}$/.test(s.expiry) && !knownSessionExpiries.has(s.expiry)) {
+          knownSessionExpiries.add(s.expiry);
+          added = true;
+        }
+      });
+      (matrixRows || []).forEach(m => {
+        if (m.expiry && /^\d{4}-\d{2}-\d{2}$/.test(m.expiry) && !knownSessionExpiries.has(m.expiry)) {
+          knownSessionExpiries.add(m.expiry);
+          added = true;
+        }
+      });
+      if (added) {
+        try { localStorage.setItem(EXPIRY_STORAGE_KEY, JSON.stringify(Array.from(knownSessionExpiries))); } catch (e) {}
+      }
+      const todayIst = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+      const sorted = Array.from(knownSessionExpiries).sort((a, b) => {
+        const aPast = a < todayIst ? 1 : 0;
+        const bPast = b < todayIst ? 1 : 0;
+        if (aPast !== bPast) return aPast - bPast; // Active/nearer expiries on top, past expiries below
+        return a.localeCompare(b); // Nearer date first
+      });
+      const sig = sorted.join(",");
+      const sel = document.getElementById("sessionExpiryFilter");
+      if (sel && sig !== lastRenderedExpiriesSig) {
+        lastRenderedExpiriesSig = sig;
+        const curVal = selectedExpiryFilter || sel.value || "ALL";
+        sel.innerHTML = `<option value="ALL">All Expiries</option>` + sorted.map(exp => `<option value="${exp}">${exp}</option>`).join("");
+        sel.value = (curVal !== "ALL" && knownSessionExpiries.has(curVal)) ? curVal : "ALL";
+      } else if (sel) {
+        sel.value = selectedExpiryFilter || "ALL";
+      }
+    }
+
+    function onSessionExpiryDropdownChange() {
+      const val = document.getElementById("sessionExpiryFilter").value;
+      selectedExpiryFilter = (val === "ALL") ? null : val;
+      renderRoiSection();
+    }
 
     function setRoiAsset(asset) {
       roiAssetFilter = asset;
@@ -221,6 +274,8 @@
 
     function clearExpiryFilter() {
       selectedExpiryFilter = null;
+      const sel = document.getElementById("sessionExpiryFilter");
+      if (sel) sel.value = "ALL";
       renderRoiSection();
     }
 
@@ -349,6 +404,8 @@
 
       if (rs.hours_24) renderBars24(rs.hours_24);
 
+      syncExpiryDropdown(allSess, matrix);
+
       const filterBadge = document.getElementById("sessionFilterBadge");
       const roiMode = (document.getElementById("sessionRoiFilter") || {}).value || "150_PLUS";
       let shownSess = filteredByAsset.filter(s => {
@@ -368,6 +425,14 @@
         filterBadge.style.display = "none";
       }
 
+      // Sort so nearer expiry date appears on top (most recent session first within same expiry)
+      shownSess.sort((a, b) => {
+        const ea = a.expiry || "9999-99-99";
+        const eb = b.expiry || "9999-99-99";
+        if (ea !== eb) return ea.localeCompare(eb);
+        return (b.last_seen_ts || 0) - (a.last_seen_ts || 0);
+      });
+
       const sBody = document.getElementById("sessionsBody");
       sBody.innerHTML = shownSess.length ? shownSess.map(s => `
         <tr>
@@ -379,7 +444,7 @@
           <td class="pos">${s.peak_roi}%</td>
           <td>${s.worst_roi}%</td>
           <td><span class="badge">${s.peak_tier}</span></td>
-        </tr>`).join("") : `<tr><td colspan="8" style="text-align:center; color:var(--muted);">No GOOD 50%+ sessions matching current filter.</td></tr>`;
+        </tr>`).join("") : `<tr><td colspan="8" style="text-align:center; color:var(--muted);">No GOOD ≥150% ROI sessions matching current filter.</td></tr>`;
     }
 
     async function fetchScan() {
