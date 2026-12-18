@@ -39,6 +39,14 @@
     .bar-lbl { font-size: 10px; color: var(--muted); margin-top: 4px; }
     .warn { background: #3b1d1d; border: 1px solid #ef4444; color: #fecaca; padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-size: 13px; display: none; }
     .toast { background: #0f2e22; border: 1px solid var(--green); color: #a7f3d0; padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; display: none; }
+    .pill-btn { background: #1e293b; color: var(--muted); border: 1px solid var(--border); padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; cursor: pointer; }
+    .pill-btn.active { background: var(--blue); color: #fff; border-color: var(--blue); }
+    .best-callout { background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.45); color: #fde68a; padding: 8px 12px; border-radius: 8px; font-size: 12.5px; margin: 10px 0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+    tr.exp-row { cursor: pointer; transition: background 0.15s; }
+    tr.exp-row:hover { background: #1a2436; }
+    tr.exp-row.selected { background: rgba(59, 130, 246, 0.16); }
+    .dim-zero { color: #475569; }
+    .tier-chip { padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 700; display: inline-block; min-width: 24px; text-align: center; }
   </style>
 </head>
 <body>
@@ -111,15 +119,39 @@
       <div class="card"><div class="stat-label">Bybit Contracts</div><div class="stat-val" id="statBybit">0</div></div>
       <div class="card"><div class="stat-label">Matched Opportunities</div><div class="stat-val pos" id="statMatched">0</div></div>
       <div class="card"><div class="stat-label">Best Trading Hour (IST)</div><div class="stat-val" style="color:var(--gold);" id="statBestHour">—</div></div>
-      <div class="card"><div class="stat-label">Unique 50%+ Contracts Today</div><div class="stat-val" id="statUnique">0</div></div>
+      <div class="card"><div class="stat-label">Unique GOOD 50%+ (≤14d)</div><div class="stat-val" id="statUnique">0</div></div>
       <div class="card"><div class="stat-label">Avg Window Duration</div><div class="stat-val" id="statAvgDur">0s</div></div>
     </div>
 
     <div class="card">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-        <h3 style="margin:0; font-size:15px;">24-Hour ROI Activity (IST) — Anti-Flicker Session View</h3>
-        <div style="font-size:12px; color:var(--muted);" id="tierSummary"></div>
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:8px;">
+        <div>
+          <h3 style="margin:0; font-size:15px;">24-Hour ROI Activity (IST) — Anti-Flicker Session View</h3>
+          <div style="font-size:11.5px; color:var(--muted); margin-top:2px;">Counts ONLY <strong>GOOD</strong> liquidity trades expiring within <strong>14 days</strong> • Peak Tier only (no double counting)</div>
+        </div>
+        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+          <button class="pill-btn active" id="roiAssetALL" onclick="setRoiAsset('ALL')">ALL</button>
+          <button class="pill-btn" id="roiAssetBTC" onclick="setRoiAsset('BTC')">BTC</button>
+          <button class="pill-btn" id="roiAssetETH" onclick="setRoiAsset('ETH')">ETH</button>
+          <button class="pill-btn" id="roiAssetXAUT" onclick="setRoiAsset('XAUT')">XAUT</button>
+          <span style="font-size:12px; color:var(--muted); margin-left:6px;" id="tierSummary"></span>
+        </div>
       </div>
+
+      <div id="bestExpiryCallout" class="best-callout" style="display:none;"></div>
+
+      <div style="overflow-x:auto; margin-bottom:12px;">
+        <table>
+          <thead>
+            <tr>
+              <th>Expiry Date</th><th>Days Left</th><th>Total GOOD</th>
+              <th>400%+</th><th>300%+</th><th>200%+</th><th>150%+</th><th>100%+</th><th>50%+</th>
+            </tr>
+          </thead>
+          <tbody id="expiryMatrixBody"></tbody>
+        </table>
+      </div>
+
       <div class="bars-24" id="bars24"></div>
     </div>
 
@@ -140,11 +172,17 @@
     </div>
 
     <div class="card">
-      <h3 style="margin:0 0 10px 0; font-size:15px;">Grouped Opportunity Sessions (5-Min Cooldown — Zero Repeats)</h3>
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
+        <h3 style="margin:0; font-size:15px;">Grouped Opportunity Sessions (GOOD Quality, ≤14 Days, 5-Min Cooldown)</h3>
+        <div id="sessionFilterBadge" style="display:none; font-size:12px;">
+          <span class="badge" id="sessionFilterLabel"></span>
+          <button class="pill-btn" style="margin-left:6px;" onclick="clearExpiryFilter()">Show All Expiries</button>
+        </div>
+      </div>
       <div style="overflow-x:auto;">
         <table>
           <thead>
-            <tr><th>Contract</th><th>Window (IST)</th><th>Duration</th><th>Peak ROI</th><th>Worst ROI</th><th>Peak Tier</th></tr>
+            <tr><th>Asset</th><th>Expiry</th><th>Contract</th><th>Window (IST)</th><th>Duration</th><th>Peak ROI</th><th>Worst ROI</th><th>Peak Tier</th></tr>
           </thead>
           <tbody id="sessionsBody"></tbody>
         </table>
@@ -154,6 +192,27 @@
 
   <script>
     let latestRows = [];
+    let latestRoiStats = {};
+    let roiAssetFilter = "ALL";
+    let selectedExpiryFilter = null;
+
+    function setRoiAsset(asset) {
+      roiAssetFilter = asset;
+      ["ALL", "BTC", "ETH", "XAUT"].forEach(a => {
+        document.getElementById("roiAsset" + a).className = (a === asset) ? "pill-btn active" : "pill-btn";
+      });
+      renderRoiSection();
+    }
+
+    function toggleExpiryFilter(exp) {
+      selectedExpiryFilter = (selectedExpiryFilter === exp) ? null : exp;
+      renderRoiSection();
+    }
+
+    function clearExpiryFilter() {
+      selectedExpiryFilter = null;
+      renderRoiSection();
+    }
 
     async function loadProxy() {
       try {
@@ -213,6 +272,97 @@
       }).join("");
     }
 
+    function tierChip(cnt, bg, fg) {
+      if (!cnt) return `<span class="dim-zero">—</span>`;
+      return `<span class="tier-chip" style="background:${bg}; color:${fg};">${cnt}</span>`;
+    }
+
+    function renderRoiSection() {
+      const rs = latestRoiStats || {};
+      const allSess = rs.sessions || [];
+      const filteredByAsset = (roiAssetFilter === "ALL") ? allSess : allSess.filter(s => s.asset === roiAssetFilter);
+
+      // Build expiry matrix from filteredByAsset (Option A: Peak Tier only, no double counting)
+      const tiersList = ["400%+", "300%+", "200%+", "150%+", "100%+", "50%+"];
+      const buckets = {};
+      const tierTotals = {"400%+": 0, "300%+": 0, "200%+": 0, "150%+": 0, "100%+": 0, "50%+": 0};
+      let durSum = 0;
+
+      filteredByAsset.forEach(s => {
+        const exp = s.expiry || "Unknown";
+        if (!buckets[exp]) {
+          buckets[exp] = {
+            expiry: exp,
+            days_left: s.days_left ?? "—",
+            total_good: 0,
+            peak_roi: 0,
+            tiers: {"400%+": 0, "300%+": 0, "200%+": 0, "150%+": 0, "100%+": 0, "50%+": 0}
+          };
+        }
+        buckets[exp].total_good += 1;
+        if (s.peak_tier && buckets[exp].tiers[s.peak_tier] !== undefined) {
+          buckets[exp].tiers[s.peak_tier] += 1;
+          tierTotals[s.peak_tier] += 1;
+        }
+        if ((s.peak_roi || 0) > buckets[exp].peak_roi) buckets[exp].peak_roi = s.peak_roi;
+        durSum += (s.duration_sec || 0);
+      });
+
+      const matrix = Object.values(buckets).sort((a, b) => a.expiry.localeCompare(b.expiry));
+      document.getElementById("statBestHour").textContent = rs.best_hour || "—";
+      document.getElementById("statUnique").textContent = filteredByAsset.length;
+      document.getElementById("statAvgDur").textContent = (filteredByAsset.length ? Math.round(durSum / filteredByAsset.length) : 0) + "s";
+      document.getElementById("tierSummary").textContent = tiersList.map(t => `${t}: ${tierTotals[t]}`).join(" | ");
+
+      const callout = document.getElementById("bestExpiryCallout");
+      if (matrix.length) {
+        const best = matrix.reduce((a, b) => (b.total_good > a.total_good || (b.total_good === a.total_good && b.peak_roi > a.peak_roi)) ? b : a, matrix[0]);
+        callout.innerHTML = `<span>🔥 <strong>Most Active Expiry (${roiAssetFilter}):</strong> <strong>${best.expiry}</strong> (${best.days_left}d left) — <strong>${best.total_good} GOOD trades</strong> (Peak ${best.peak_roi}%)</span><span style="font-size:11.5px; color:#fcd34d;">Click any expiry row below to filter sessions</span>`;
+        callout.style.display = "flex";
+      } else {
+        callout.style.display = "none";
+      }
+
+      const mBody = document.getElementById("expiryMatrixBody");
+      mBody.innerHTML = matrix.length ? matrix.map(m => `
+        <tr class="exp-row ${selectedExpiryFilter === m.expiry ? 'selected' : ''}" onclick="toggleExpiryFilter('${m.expiry}')">
+          <td><strong>${m.expiry}</strong></td>
+          <td><span class="badge">${m.days_left}d</span></td>
+          <td><strong>${m.total_good}</strong></td>
+          <td>${tierChip(m.tiers["400%+"], "rgba(245,158,11,0.28)", "#fde68a")}</td>
+          <td>${tierChip(m.tiers["300%+"], "rgba(245,158,11,0.18)", "#fcd34d")}</td>
+          <td>${tierChip(m.tiers["200%+"], "rgba(16,185,129,0.25)", "#6ee7b7")}</td>
+          <td>${tierChip(m.tiers["150%+"], "rgba(16,185,129,0.16)", "#a7f3d0")}</td>
+          <td>${tierChip(m.tiers["100%+"], "rgba(59,130,246,0.25)", "#93c5fd")}</td>
+          <td>${tierChip(m.tiers["50%+"], "rgba(59,130,246,0.15)", "#bfdbfe")}</td>
+        </tr>`).join("") : `<tr><td colspan="9" style="text-align:center; color:var(--muted);">No GOOD quality 50%+ sessions under 14 days recorded today yet.</td></tr>`;
+
+      if (rs.hours_24) renderBars24(rs.hours_24);
+
+      const filterBadge = document.getElementById("sessionFilterBadge");
+      let shownSess = filteredByAsset;
+      if (selectedExpiryFilter) {
+        shownSess = filteredByAsset.filter(s => s.expiry === selectedExpiryFilter);
+        document.getElementById("sessionFilterLabel").textContent = "Filtered: " + selectedExpiryFilter;
+        filterBadge.style.display = "block";
+      } else {
+        filterBadge.style.display = "none";
+      }
+
+      const sBody = document.getElementById("sessionsBody");
+      sBody.innerHTML = shownSess.length ? shownSess.map(s => `
+        <tr>
+          <td><span class="badge">${s.asset}</span></td>
+          <td>${s.expiry || "—"}</td>
+          <td><strong>${s.contract}</strong></td>
+          <td>${s.start_time} → ${s.end_time}</td>
+          <td>${s.duration_sec}s</td>
+          <td class="pos">${s.peak_roi}%</td>
+          <td>${s.worst_roi}%</td>
+          <td><span class="badge">${s.peak_tier}</span></td>
+        </tr>`).join("") : `<tr><td colspan="8" style="text-align:center; color:var(--muted);">No GOOD 50%+ sessions matching current filter.</td></tr>`;
+    }
+
     async function fetchScan() {
       const asset = document.getElementById("assetFilter").value;
       const otype = document.getElementById("typeFilter").value;
@@ -236,26 +386,8 @@
           wBox.style.display = "none";
         }
 
-        const rs = data.roi_stats || {};
-        document.getElementById("statBestHour").textContent = rs.best_hour || "—";
-        document.getElementById("statUnique").textContent = rs.unique_contracts || 0;
-        document.getElementById("statAvgDur").textContent = (rs.avg_duration_sec || 0) + "s";
-        if (rs.tier_counts) {
-          document.getElementById("tierSummary").textContent = Object.entries(rs.tier_counts).map(([k, v]) => `${k}: ${v}`).join(" | ");
-        }
-        if (rs.hours_24) renderBars24(rs.hours_24);
-
-        const sBody = document.getElementById("sessionsBody");
-        const sess = rs.sessions || [];
-        sBody.innerHTML = sess.length ? sess.map(s => `
-          <tr>
-            <td><strong>${s.contract}</strong></td>
-            <td>${s.start_time} → ${s.end_time}</td>
-            <td>${s.duration_sec}s</td>
-            <td class="pos">${s.peak_roi}%</td>
-            <td>${s.worst_roi}%</td>
-            <td><span class="badge">${s.peak_tier}</span></td>
-          </tr>`).join("") : `<tr><td colspan="6" style="text-align:center; color:var(--muted);">No 50%+ sessions recorded today yet.</td></tr>`;
+        latestRoiStats = data.roi_stats || {};
+        renderRoiSection();
 
         latestRows = data.rows || [];
         const tbody = document.getElementById("scanBody");

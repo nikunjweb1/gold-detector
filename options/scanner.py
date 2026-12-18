@@ -365,9 +365,11 @@ def _tier_for_roi(roi: float) -> Optional[str]:
 class ROISessionTracker:
     """
     Eliminates duplicate/flickering opportunity logs:
+    - Only counts GOOD liquidity trades (ignores MODERATE and THIN).
+    - Only counts near-term expiries under 2 weeks (0 <= days_left <= 14).
     - 5-minute cooldown: same contract reappearing within 300s updates the existing session.
     - 5% hysteresis buffer: prevents 99.8% <-> 100.2% bouncing from creating new entries.
-    - Tier climbing: 50% -> 100% -> 150% updates the existing session's Peak ROI & Peak Tier.
+    - Option A (Peak Tier only): each session is counted once in its highest achieved tier.
     """
 
     def __init__(self, cooldown_sec: int = 300) -> None:
@@ -385,6 +387,15 @@ class ROISessionTracker:
             self.sessions = []
             self.hourly_counts = {}
 
+    @staticmethod
+    def _days_left_ist(expiry_str: str) -> Optional[int]:
+        try:
+            exp_date = datetime.strptime(expiry_str, "%Y-%m-%d").date()
+            today_ist = ist_now().date()
+            return (exp_date - today_ist).days
+        except Exception:
+            return None
+
     def record_scan(self, rows: List[Dict[str, Any]]) -> None:
         now_dt = ist_now()
         now_ts = time.time()
@@ -393,28 +404,43 @@ class ROISessionTracker:
 
         with self.lock:
             self._roll_day_if_needed()
-            active_keys = set()
             changed = False
 
             for r in rows:
+                # Filter 1: Only count GOOD quality (high-liquidity) trades
+                if str(r.get("liquidity_tier") or "").upper() != "GOOD":
+                    continue
+
+                # Filter 2: Only count near-term expiries under 2 weeks (0..14 days)
+                expiry_str = str(r.get("expiry") or "")
+                days_left = self._days_left_ist(expiry_str)
+                if days_left is None or days_left < 0 or days_left > 14:
+                    continue
+
                 roi = safe_float(r.get("return_pct"))
                 tier = _tier_for_roi(roi)
                 if not tier:
                     continue
-                contract_id = f"{r['asset']} {r['expiry']} ${int(r['strike']) if r['strike'] == int(r['strike']) else r['strike']} {r['type'][0]}"
-                active_keys.add(contract_id)
+                strike_val = r["strike"]
+                strike_lbl = int(strike_val) if strike_val == int(strike_val) else strike_val
+                contract_id = f"{r['asset']} {expiry_str} ${strike_lbl} {r['type'][0]}"
 
-                # Find most recent session for this contract
                 existing = None
                 for s in reversed(self.sessions):
                     if s["contract"] == contract_id:
                         existing = s
                         break
 
-                if existing and (now_ts - existing["last_seen_ts"] <= self.cooldown_sec or roi >= existing["peak_roi"] - 5.0 and now_ts - existing["last_seen_ts"] <= self.cooldown_sec * 2):
+                if existing and (
+                    now_ts - existing["last_seen_ts"] <= self.cooldown_sec
+                    or (roi >= existing["peak_roi"] - 5.0 and now_ts - existing["last_seen_ts"] <= self.cooldown_sec * 2)
+                ):
                     existing["last_seen_ts"] = now_ts
                     existing["end_time"] = hm
                     existing["duration_sec"] = int(max(0, now_ts - existing["start_ts"]))
+                    existing["liquidity_tier"] = "GOOD"
+                    existing["expiry"] = expiry_str
+                    existing["days_left"] = days_left
                     if roi > existing["peak_roi"]:
                         existing["peak_roi"] = round(roi, 2)
                         existing["peak_tier"] = _tier_for_roi(roi) or existing["peak_tier"]
@@ -425,6 +451,9 @@ class ROISessionTracker:
                     new_sess = {
                         "contract": contract_id,
                         "asset": r["asset"],
+                        "expiry": expiry_str,
+                        "days_left": days_left,
+                        "liquidity_tier": "GOOD",
                         "start_ts": now_ts,
                         "last_seen_ts": now_ts,
                         "start_time": hm,
@@ -436,16 +465,30 @@ class ROISessionTracker:
                         "peak_tier": tier,
                     }
                     self.sessions.append(new_sess)
-                    if len(self.sessions) > 300:
-                        self.sessions = self.sessions[-300:]
-                    h_bucket = self.hourly_counts.setdefault(hour_key, {"total": 0, "max_tier": 0})
-                    h_bucket["total"] += 1
-                    tier_num = int(tier.replace("%+", ""))
-                    if tier_num > h_bucket["max_tier"]:
-                        h_bucket["max_tier"] = tier_num
+                    if len(self.sessions) > 1000:
+                        self.sessions = self.sessions[-1000:]
                     changed = True
 
             if changed:
+                # Rebuild hourly_counts strictly from valid GOOD + 0..14d sessions
+                new_hourly: Dict[str, Dict[str, int]] = {}
+                for s in self.sessions:
+                    if str(s.get("liquidity_tier") or "").upper() != "GOOD":
+                        continue
+                    dl = self._days_left_ist(str(s.get("expiry") or ""))
+                    if dl is None or dl < 0 or dl > 14:
+                        continue
+                    hk = s.get("hour") or "00:00"
+                    hb = new_hourly.setdefault(hk, {"total": 0, "max_tier": 0})
+                    hb["total"] += 1
+                    try:
+                        t_num = int(str(s.get("peak_tier") or "0%+").replace("%+", ""))
+                    except ValueError:
+                        t_num = 0
+                    if t_num > hb["max_tier"]:
+                        hb["max_tier"] = t_num
+                self.hourly_counts = new_hourly
+
                 atomic_save_json(
                     "roi_stats.json",
                     {
@@ -458,33 +501,82 @@ class ROISessionTracker:
     def snapshot(self) -> Dict[str, Any]:
         with self.lock:
             self._roll_day_if_needed()
+            valid_sessions: List[Dict[str, Any]] = []
             tier_counts = {f"{t}%+": 0 for t in ROI_TIERS}
             total_dur = 0
+            hourly_map: Dict[str, Dict[str, int]] = {}
+            expiry_buckets: Dict[str, Dict[str, Any]] = {}
+
             for s in self.sessions:
-                pt = s.get("peak_tier")
+                if str(s.get("liquidity_tier") or "").upper() != "GOOD":
+                    continue
+                exp = str(s.get("expiry") or "")
+                dl = self._days_left_ist(exp)
+                if dl is None or dl < 0 or dl > 14:
+                    continue
+
+                s_copy = dict(s)
+                s_copy["days_left"] = dl
+                valid_sessions.append(s_copy)
+
+                pt = s_copy.get("peak_tier")
                 if pt in tier_counts:
                     tier_counts[pt] += 1
-                total_dur += int(s.get("duration_sec", 0))
-            avg_dur = int(total_dur / len(self.sessions)) if self.sessions else 0
+                total_dur += int(s_copy.get("duration_sec", 0))
+
+                hk = s_copy.get("hour") or "00:00"
+                hb = hourly_map.setdefault(hk, {"total": 0, "max_tier": 0})
+                hb["total"] += 1
+                try:
+                    t_num = int(str(pt or "0%+").replace("%+", ""))
+                except ValueError:
+                    t_num = 0
+                if t_num > hb["max_tier"]:
+                    hb["max_tier"] = t_num
+
+                eb = expiry_buckets.setdefault(
+                    exp,
+                    {
+                        "expiry": exp,
+                        "days_left": dl,
+                        "total_good": 0,
+                        "peak_roi": 0.0,
+                        "tiers": {f"{t}%+": 0 for t in ROI_TIERS},
+                    },
+                )
+                eb["total_good"] += 1
+                if pt in eb["tiers"]:
+                    eb["tiers"][pt] += 1
+                if safe_float(s_copy.get("peak_roi")) > eb["peak_roi"]:
+                    eb["peak_roi"] = round(safe_float(s_copy.get("peak_roi")), 2)
+
+            avg_dur = int(total_dur / len(valid_sessions)) if valid_sessions else 0
 
             best_hour = "—"
-            if self.hourly_counts:
-                best_hour = max(self.hourly_counts.items(), key=lambda kv: (kv[1].get("total", 0), kv[1].get("max_tier", 0)))[0]
+            if hourly_map:
+                best_hour = max(hourly_map.items(), key=lambda kv: (kv[1].get("total", 0), kv[1].get("max_tier", 0)))[0]
 
             hours_24 = []
             for h in range(24):
                 hk = f"{h:02d}:00"
-                b = self.hourly_counts.get(hk, {"total": 0, "max_tier": 0})
+                b = hourly_map.get(hk, {"total": 0, "max_tier": 0})
                 hours_24.append({"hour": hk, "count": b["total"], "max_tier": b["max_tier"]})
+
+            expiry_matrix = sorted(expiry_buckets.values(), key=lambda x: x["expiry"])
+            best_expiry = None
+            if expiry_matrix:
+                best_expiry = max(expiry_matrix, key=lambda x: (x["total_good"], x["peak_roi"]))
 
             return {
                 "date_ist": self.date_ist,
-                "unique_contracts": len(self.sessions),
+                "unique_contracts": len(valid_sessions),
                 "best_hour": best_hour,
                 "avg_duration_sec": avg_dur,
                 "tier_counts": tier_counts,
                 "hours_24": hours_24,
-                "sessions": list(reversed(self.sessions[-50:])),
+                "expiry_matrix": expiry_matrix,
+                "best_expiry": best_expiry,
+                "sessions": list(reversed(valid_sessions[-250:])),
             }
 
 

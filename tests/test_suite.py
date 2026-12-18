@@ -51,11 +51,25 @@ def run_tests() -> None:
     assert len(opt_rows) == 1
     assert opt_rows[0]["return_pct"] == 60.0
 
+    from datetime import timedelta
+    from config import ist_now
+    near_exp = (ist_now().date() + timedelta(days=2)).strftime("%Y-%m-%d")
+    far_exp = (ist_now().date() + timedelta(days=25)).strftime("%Y-%m-%d")
     tracker = ROISessionTracker(cooldown_sec=300)
-    tracker.record_scan(opt_rows)
-    tracker.record_scan(opt_rows)  # Immediate repeat must NOT create a duplicate session
+    sample_rows = [
+        {"asset": "BTC", "expiry": near_exp, "strike": 90000.0, "type": "CALL", "return_pct": 220.0, "liquidity_tier": "GOOD"},
+        {"asset": "ETH", "expiry": near_exp, "strike": 3200.0, "type": "PUT", "return_pct": 120.0, "liquidity_tier": "MODERATE"},
+        {"asset": "BTC", "expiry": far_exp, "strike": 95000.0, "type": "CALL", "return_pct": 350.0, "liquidity_tier": "GOOD"},
+    ]
+    tracker.record_scan(sample_rows)
+    tracker.record_scan(sample_rows)  # Immediate repeat must NOT create a duplicate session
     snap = tracker.snapshot()
-    assert snap["unique_contracts"] == 1, f"Expected 1 session, got {snap['unique_contracts']}"
+    assert snap["unique_contracts"] == 1, f"Expected 1 GOOD <=14d session, got {snap['unique_contracts']}"
+    assert len(snap["expiry_matrix"]) == 1
+    assert snap["expiry_matrix"][0]["total_good"] == 1
+    assert snap["expiry_matrix"][0]["tiers"]["200%+"] == 1
+    assert sum(snap["expiry_matrix"][0]["tiers"].values()) == 1  # Option A: no double counting
+    assert snap["best_expiry"]["expiry"] == near_exp
 
     # 3. Options Paper Engine (₹1Cr + Add Money + MARK/WORST_CASE)
     PAPER_ENGINE.reset(10000000.0)
