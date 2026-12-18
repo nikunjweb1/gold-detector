@@ -102,9 +102,16 @@
     <!-- Charts Row -->
     <div class="strat-grid" style="grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));">
       <div class="card">
-        <h3 style="margin:0 0 8px 0; font-size:15px;">Portfolio Equity & Funding Curve (5-Min Crosshair)</h3>
-        <canvas id="fEqCanvas" width="600" height="220"></canvas>
-        <div id="fEqReadout" style="font-size:12px; color:var(--muted); margin-top:6px;">Hover chart to inspect timestamp, equity & funding earned.</div>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; gap:8px; flex-wrap:wrap;">
+          <h3 style="margin:0; font-size:15px;">Portfolio P&L & Funding Curve (5-Min Crosshair)</h3>
+          <select id="fEqMetric" onchange="if(latestFundingPaper) renderFundingPaper(latestFundingPaper)" style="padding:4px 8px; font-size:12px;">
+            <option value="net_pnl_inr">Net P&L (₹)</option>
+            <option value="equity_inr">Total Equity (₹)</option>
+            <option value="funding_inr">Funding Earned (₹)</option>
+          </select>
+        </div>
+        <canvas id="fEqCanvas" width="600" height="240"></canvas>
+        <div id="fEqReadout" style="font-size:12px; color:var(--muted); margin-top:6px;">Hover or tap chart to inspect exact Time (IST) & Value.</div>
       </div>
       <div class="card">
         <h3 style="margin:0 0 8px 0; font-size:15px;">Strategy Performance Comparison (Net P&L & Win Rate)</h3>
@@ -162,6 +169,15 @@
     let latestFundingPaper = null;
     const fmt = v => "₹" + Number(v || 0).toLocaleString("en-IN", {maximumFractionDigits: 2});
 
+    window._chartHoverIdx = window._chartHoverIdx || {};
+    function fmtAxisVal(v) {
+      const n = Number(v || 0);
+      const abs = Math.abs(n);
+      if (abs >= 100000) return "₹" + (n / 100000).toFixed(2) + "L";
+      if (abs >= 1000) return "₹" + (n / 1000).toFixed(1) + "k";
+      return "₹" + n.toFixed(0);
+    }
+
     function drawLineChart(canvasId, readoutId, pts, valKey, labelFn) {
       const canvas = document.getElementById(canvasId);
       const ctx = canvas.getContext("2d");
@@ -169,33 +185,111 @@
       ctx.clearRect(0, 0, W, H);
       if (!pts || !pts.length) {
         ctx.fillStyle = "#8b9bb4"; ctx.font = "13px sans-serif";
-        ctx.fillText("Waiting for 5-minute data points...", 20, H / 2);
+        ctx.fillText("Waiting for 5-minute data points...", 24, H / 2);
+        document.getElementById(readoutId).textContent = "Waiting for first data point...";
         return;
       }
+
+      const padL = 74, padR = 18, padT = 18, padB = 28;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
       const vals = pts.map(p => Number(p[valKey] || 0));
       let minV = Math.min(...vals), maxV = Math.max(...vals);
-      if (minV === maxV) { minV -= 100; maxV += 100; }
-      const pad = 30;
-      const toX = i => pad + (pts.length === 1 ? (W - 2 * pad) / 2 : (i / (pts.length - 1)) * (W - 2 * pad));
-      const toY = v => H - pad - ((v - minV) / (maxV - minV)) * (H - 2 * pad);
-      ctx.strokeStyle = "#1e293b"; ctx.lineWidth = 1;
+      if (minV === maxV) { minV -= 50; maxV += 50; }
+
+      const toX = i => padL + (pts.length === 1 ? plotW / 2 : (i / (pts.length - 1)) * plotW);
+      const toY = v => padT + plotH - ((v - minV) / (maxV - minV)) * plotH;
+
+      // Grid + Y-axis value labels
+      ctx.font = "11px sans-serif";
       for (let g = 0; g <= 4; g++) {
-        const y = pad + (g / 4) * (H - 2 * pad);
-        ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(W - pad, y); ctx.stroke();
+        const y = padT + (g / 4) * plotH;
+        const v = maxV - (g / 4) * (maxV - minV);
+        ctx.strokeStyle = "#1e293b"; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+        ctx.fillStyle = "#8b9bb4";
+        ctx.textAlign = "right";
+        ctx.fillText(fmtAxisVal(v), padL - 6, y + 4);
       }
-      ctx.strokeStyle = "#10b981"; ctx.lineWidth = 2.5;
+
+      // X-axis time labels (start, mid, end)
+      ctx.fillStyle = "#8b9bb4";
+      ctx.textAlign = "center";
+      const xIndices = pts.length === 1 ? [0] : (pts.length === 2 ? [0, 1] : [0, Math.floor((pts.length - 1) / 2), pts.length - 1]);
+      xIndices.forEach(idx => {
+        const x = toX(idx);
+        const tsLabel = (pts[idx].ts || "") + " IST";
+        ctx.fillText(tsLabel, Math.max(padL + 26, Math.min(W - padR - 26, x)), H - 8);
+      });
+
+      // Zero baseline if inside range
+      if (minV < 0 && maxV > 0) {
+        const zy = toY(0);
+        ctx.strokeStyle = "#334155"; ctx.setLineDash([4, 4]);
+        ctx.beginPath(); ctx.moveTo(padL, zy); ctx.lineTo(W - padR, zy); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // Line
+      const lastVal = vals[vals.length - 1];
+      ctx.strokeStyle = lastVal >= 0 ? "#10b981" : "#ef4444";
+      ctx.lineWidth = 2.5;
       ctx.beginPath();
       pts.forEach((p, i) => {
         const x = toX(i), y = toY(vals[i]);
         if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
       });
       ctx.stroke();
-      canvas.onmousemove = (ev) => {
+
+      // Data points
+      pts.forEach((p, i) => {
+        const x = toX(i), y = toY(vals[i]);
+        ctx.fillStyle = vals[i] >= 0 ? "#10b981" : "#ef4444";
+        ctx.beginPath(); ctx.arc(x, y, pts.length <= 20 ? 3.5 : 2, 0, Math.PI * 2); ctx.fill();
+      });
+
+      // Active crosshair & tooltip (defaults to latest point if not hovering)
+      let activeIdx = window._chartHoverIdx[canvasId];
+      if (activeIdx === undefined || activeIdx === null || activeIdx >= pts.length) {
+        activeIdx = pts.length - 1;
+      }
+      const ax = toX(activeIdx), ay = toY(vals[activeIdx]);
+      ctx.strokeStyle = "#f59e0b"; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(ax, padT); ctx.lineTo(ax, padT + plotH); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(padL, ay); ctx.lineTo(W - padR, ay); ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = "#f59e0b";
+      ctx.beginPath(); ctx.arc(ax, ay, 5, 0, Math.PI * 2); ctx.fill();
+
+      // Floating tooltip box on canvas
+      const tipText = `${pts[activeIdx].ts || ""} IST | ${fmt(vals[activeIdx])}`;
+      ctx.font = "bold 11px sans-serif";
+      const tw = ctx.measureText(tipText).width + 16;
+      const tx = Math.min(W - padR - tw, Math.max(padL, ax - tw / 2));
+      const ty = Math.max(padT + 2, ay - 28);
+      ctx.fillStyle = "rgba(15, 21, 32, 0.92)";
+      ctx.strokeStyle = "#f59e0b"; ctx.lineWidth = 1;
+      ctx.fillRect(tx, ty, tw, 20);
+      ctx.strokeRect(tx, ty, tw, 20);
+      ctx.fillStyle = "#e6edf3"; ctx.textAlign = "left";
+      ctx.fillText(tipText, tx + 8, ty + 14);
+
+      document.getElementById(readoutId).textContent = labelFn(pts[activeIdx]);
+
+      const pickPoint = (clientX) => {
         const rect = canvas.getBoundingClientRect();
-        const mx = (ev.clientX - rect.left) * (W / rect.width);
+        const mx = (clientX - rect.left) * (W / rect.width);
         let best = 0, bestDist = 1e9;
         pts.forEach((_, i) => { const d = Math.abs(toX(i) - mx); if (d < bestDist) { bestDist = d; best = i; } });
-        document.getElementById(readoutId).textContent = labelFn(pts[best]);
+        window._chartHoverIdx[canvasId] = best;
+        drawLineChart(canvasId, readoutId, pts, valKey, labelFn);
+      };
+      canvas.onmousemove = (ev) => pickPoint(ev.clientX);
+      canvas.onclick = (ev) => pickPoint(ev.clientX);
+      canvas.onmouseleave = () => {
+        delete window._chartHoverIdx[canvasId];
+        drawLineChart(canvasId, readoutId, pts, valKey, labelFn);
       };
     }
 
@@ -306,7 +400,8 @@
       tBtn.className = fAlgoEnabled ? "red" : "green";
 
       if (p.strategies) renderStrategies(p.strategies);
-      drawLineChart("fEqCanvas", "fEqReadout", p.equity_history || [], "equity_inr", pt => `Time: ${pt.ts} IST | Equity: ${fmt(pt.equity_inr)} | Funding Earned: ${fmt(pt.funding_inr)}`);
+      const eqMetric = (document.getElementById("fEqMetric") && document.getElementById("fEqMetric").value) || "net_pnl_inr";
+      drawLineChart("fEqCanvas", "fEqReadout", p.equity_history || [], eqMetric, pt => `Time: ${pt.ts} IST | Net P&L: ${fmt(pt.net_pnl_inr)} | Equity: ${fmt(pt.equity_inr)} | Funding Earned: ${fmt(pt.funding_inr)}`);
       drawStrategyBars(p.strategy_performance || []);
 
       const ob = document.getElementById("fOpenBody");

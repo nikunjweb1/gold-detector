@@ -158,7 +158,10 @@
         document.getElementById("lastUpdate").textContent = "Updated: " + (scan.timestamp || "");
         document.getElementById("pairCount").textContent = scan.matched_pairs || 0;
         document.getElementById("statMatched").textContent = scan.matched_pairs || 0;
-        document.getElementById("speedBadge").textContent = `Top ${topN} @ 1s tick | Others @ ${bg}s`;
+        const totalMatched = scan.matched_pairs || 0;
+        const shownCount = Math.min(topN, (scan.rows || []).length);
+        const bgCount = Math.max(0, totalMatched - shownCount);
+        document.getElementById("speedBadge").textContent = `Showing Top ${shownCount} tick-by-tick (1s) | ${bgCount} others running in background @ ${bg}s`;
         document.getElementById("statSpeed").textContent = `Top ${topN} @ 1s | ${bg}s`;
 
         const wBox = document.getElementById("warnBox");
@@ -184,7 +187,7 @@
         }
 
         const tbody = document.getElementById("fScanBody");
-        tbody.innerHTML = latestScanRows.length ? latestScanRows.slice(0, 150).map((r, idx) => `
+        tbody.innerHTML = latestScanRows.length ? latestScanRows.slice(0, topN).map((r, idx) => `
           <tr>
             <td><span class="badge">${idx < topN ? '⚡ TOP ' + topN : '⏱ ' + bg + 's'}</span></td>
             <td><strong>${r.coin}</strong></td>
