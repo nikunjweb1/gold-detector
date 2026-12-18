@@ -31,7 +31,7 @@ def run_tests() -> None:
     client = TestClient(app)
 
     # 1. HTML pages
-    for route in ("/", "/paper", "/funding", "/live"):
+    for route in ("/", "/paper", "/funding", "/funding-paper", "/live"):
         resp = client.get(route)
         assert resp.status_code == 200, f"Route {route} failed: {resp.status_code}"
         assert "<!DOCTYPE html>" in resp.text

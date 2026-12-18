@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gold Detector v7 — Funding Arbitrage Paper Algo</title>
+  <style>
+    :root {
+      --bg: #0b0f17; --card: #131a26; --border: #243044; --text: #e6edf3;
+      --muted: #8b9bb4; --green: #10b981; --red: #ef4444; --blue: #3b82f6; --gold: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+    .nav { display: flex; gap: 10px; padding: 12px 20px; background: #0f1520; border-bottom: 1px solid var(--border); flex-wrap: wrap; align-items: center; }
+    .nav a { color: var(--muted); text-decoration: none; padding: 8px 14px; border-radius: 8px; font-weight: 600; font-size: 14px; }
+    .nav a.active { background: var(--blue); color: #fff; }
+    .container { max-width: 1440px; margin: 0 auto; padding: 18px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+    .strat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .stat-label { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .stat-val { font-size: 19px; font-weight: 700; }
+    .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; }
+    label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+    input, select { background: #0c121c; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; font-size: 12px; }
+    button { background: var(--blue); color: #fff; border: none; border-radius: 8px; padding: 8px 13px; font-weight: 600; cursor: pointer; font-size: 12px; }
+    button.green { background: var(--green); }
+    button.red { background: var(--red); }
+    button.gold { background: var(--gold); color: #000; }
+    button.secondary { background: #243044; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { padding: 8px 7px; border-bottom: 1px solid var(--border); text-align: left; }
+    th { color: var(--muted); font-weight: 600; font-size: 11.5px; }
+    .pos { color: var(--green); font-weight: 700; }
+    .neg { color: var(--red); font-weight: 700; }
+    .badge { padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 700; background: #1e293b; }
+    .warn { background: #3b1d1d; border: 1px solid #ef4444; color: #fecaca; padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-size: 13px; display: none; }
+    .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,0.75); display: none; align-items: center; justify-content: center; z-index: 50; }
+    .modal { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px; width: min(760px, 95vw); }
+    canvas { width: 100%; height: 220px; background: #0c121c; border-radius: 8px; border: 1px solid var(--border); cursor: crosshair; }
+  </style>
+</head>
+<body>
+  <div class="nav">
+    <a href="/">1. Options Scanner</a>
+    <a href="/paper">2. Options Paper Algo</a>
+    <a href="/funding">3. Funding Scanner</a>
+    <a href="/funding-paper" class="active">4. Funding Paper Algo</a>
+    <a href="/live">5. Live Algo Trading</a>
+    <span style="margin-left:auto; font-size:12px; color:var(--muted);" id="lastUpdate">Syncing...</span>
+  </div>
+
+  <div class="container">
+    <div id="warnBox" class="warn"></div>
+
+    <!-- Virtual Account Summary -->
+    <div class="grid" style="margin-bottom:16px;">
+      <div class="card"><div class="stat-label">Funding Equity (INR)</div><div class="stat-val" id="fEquity">₹10,00,000</div></div>
+      <div class="card"><div class="stat-label">Delta Free Cash</div><div class="stat-val" id="fDeltaCash">₹5,00,000</div></div>
+      <div class="card"><div class="stat-label">Bybit Free Cash</div><div class="stat-val" id="fBybitCash">₹5,00,000</div></div>
+      <div class="card"><div class="stat-label">Total Funding Earned</div><div class="stat-val pos" id="fEarned">₹0</div></div>
+      <div class="card"><div class="stat-label">Unrealized / Realized</div><div class="stat-val" id="fPnl">₹0 / ₹0</div></div>
+      <div class="card"><div class="stat-label">Total ROI %</div><div class="stat-val" id="fRoi">0%</div></div>
+    </div>
+
+    <!-- Master Algo Toggle + FX Settings + Add Virtual Money -->
+    <div class="card">
+      <div class="controls" style="justify-content:space-between;">
+        <div class="controls">
+          <button id="toggleFundingAlgoBtn" class="green">Start Funding Algo (OFF)</button>
+          <div><label>Delta ₹/$</label><input type="number" id="fDeltaRate" value="85" style="width:68px;" /></div>
+          <div><label>Bybit ₹/$</label><input type="number" id="fBybitRate" value="102" style="width:68px;" /></div>
+          <button class="secondary" onclick="saveFundingGlobal()">Save FX Settings</button>
+          <a href="/funding" style="text-decoration:none;"><button class="secondary">← Back to Funding Scanner</button></a>
+        </div>
+
+        <div class="controls">
+          <button class="secondary" onclick="window.location.href='/api/funding/export'">Export CSV</button>
+          <button class="red" onclick="resetFunding()">Reset ₹10L</button>
+        </div>
+      </div>
+
+      <div class="controls" style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border);">
+        <span style="font-size:13px; font-weight:600; color:var(--gold);">+ Add Virtual Money:</span>
+        <button class="secondary" onclick="addFundingMoney(100000, 'SPLIT')">+₹1L Split</button>
+        <button class="secondary" onclick="addFundingMoney(500000, 'SPLIT')">+₹5L Split</button>
+        <button class="secondary" onclick="addFundingMoney(1000000, 'SPLIT')">+₹10L Split</button>
+        <input type="number" id="customFundAmt" placeholder="Custom INR" style="width:120px;" />
+        <select id="customFundTarget">
+          <option value="SPLIT">50/50 Split</option>
+          <option value="DELTA">Delta Only</option>
+          <option value="BYBIT">Bybit Only</option>
+        </select>
+        <button class="green" onclick="addCustomFundingMoney()">Add Money</button>
+      </div>
+    </div>
+
+    <!-- 4 Strategies with ON/OFF Toggles & Adjustable Parameters -->
+    <h3 style="margin:0 0 10px 0; font-size:15px;">Funding Arbitrage Strategies (Toggle ON/OFF & Adjust Parameters)</h3>
+    <div class="strat-grid" id="stratGrid"></div>
+
+    <!-- Charts Row -->
+    <div class="strat-grid" style="grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));">
+      <div class="card">
+        <h3 style="margin:0 0 8px 0; font-size:15px;">Portfolio Equity & Funding Curve (5-Min Crosshair)</h3>
+        <canvas id="fEqCanvas" width="600" height="220"></canvas>
+        <div id="fEqReadout" style="font-size:12px; color:var(--muted); margin-top:6px;">Hover chart to inspect timestamp, equity & funding earned.</div>
+      </div>
+      <div class="card">
+        <h3 style="margin:0 0 8px 0; font-size:15px;">Strategy Performance Comparison (Net P&L & Win Rate)</h3>
+        <canvas id="fStratCanvas" width="600" height="220"></canvas>
+        <div id="fStratTable" style="font-size:12px; color:var(--muted); margin-top:6px;"></div>
+      </div>
+    </div>
+
+    <!-- Open Funding Positions -->
+    <div class="card">
+      <h3 style="margin:0 0 10px 0; font-size:15px;">Open Funding Paper Positions</h3>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Coin</th><th>Strategy Name</th><th>Direction</th><th>Lev</th><th>Margin (₹)</th>
+              <th>Spread 8h</th><th>Settlements</th><th>Funding (₹)</th><th>Basis (₹)</th><th>Fees (₹)</th><th>Net P&L (₹)</th><th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="fOpenBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Closed Funding Trades -->
+    <div class="card">
+      <h3 style="margin:0 0 10px 0; font-size:15px;">Closed Funding Paper Trades</h3>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Coin</th><th>Strategy Name</th><th>Direction</th><th>Lev</th><th>Settlements</th>
+              <th>Funding (₹)</th><th>Net P&L (₹)</th><th>ROI %</th><th>Reason</th><th>Closed</th><th>Graph</th>
+            </tr>
+          </thead>
+          <tbody id="fClosedBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div id="fGraphModal" class="modal-bg" onclick="if(event.target===this) closeFModal()">
+    <div class="modal">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <h3 style="margin:0;" id="fModalTitle">Funding Trade Graph</h3>
+        <button class="secondary" onclick="closeFModal()">Close</button>
+      </div>
+      <canvas id="fTradeCanvas" width="700" height="220"></canvas>
+      <div id="fTradeReadout" style="font-size:12px; color:var(--muted); margin-top:8px;">Hover chart to inspect values.</div>
+    </div>
+  </div>
+
+  <script>
+    let fAlgoEnabled = false;
+    let latestFundingPaper = null;
+    const fmt = v => "₹" + Number(v || 0).toLocaleString("en-IN", {maximumFractionDigits: 2});
+
+    function drawLineChart(canvasId, readoutId, pts, valKey, labelFn) {
+      const canvas = document.getElementById(canvasId);
+      const ctx = canvas.getContext("2d");
+      const W = canvas.width, H = canvas.height;
+      ctx.clearRect(0, 0, W, H);
+      if (!pts || !pts.length) {
+        ctx.fillStyle = "#8b9bb4"; ctx.font = "13px sans-serif";
+        ctx.fillText("Waiting for 5-minute data points...", 20, H / 2);
+        return;
+      }
+      const vals = pts.map(p => Number(p[valKey] || 0));
+      let minV = Math.min(...vals), maxV = Math.max(...vals);
+      if (minV === maxV) { minV -= 100; maxV += 100; }
+      const pad = 30;
+      const toX = i => pad + (pts.length === 1 ? (W - 2 * pad) / 2 : (i / (pts.length - 1)) * (W - 2 * pad));
+      const toY = v => H - pad - ((v - minV) / (maxV - minV)) * (H - 2 * pad);
+      ctx.strokeStyle = "#1e293b"; ctx.lineWidth = 1;
+      for (let g = 0; g <= 4; g++) {
+        const y = pad + (g / 4) * (H - 2 * pad);
+        ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(W - pad, y); ctx.stroke();
+      }
+      ctx.strokeStyle = "#10b981"; ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      pts.forEach((p, i) => {
+        const x = toX(i), y = toY(vals[i]);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+      canvas.onmousemove = (ev) => {
+        const rect = canvas.getBoundingClientRect();
+        const mx = (ev.clientX - rect.left) * (W / rect.width);
+        let best = 0, bestDist = 1e9;
+        pts.forEach((_, i) => { const d = Math.abs(toX(i) - mx); if (d < bestDist) { bestDist = d; best = i; } });
+        document.getElementById(readoutId).textContent = labelFn(pts[best]);
+      };
+    }
+
+    function drawStrategyBars(perf) {
+      const canvas = document.getElementById("fStratCanvas");
+      const ctx = canvas.getContext("2d");
+      const W = canvas.width, H = canvas.height;
+      ctx.clearRect(0, 0, W, H);
+      if (!perf || !perf.length) return;
+      const maxAbs = Math.max(100, ...perf.map(s => Math.abs(s.net_pnl_inr || 0)));
+      const midY = H / 2;
+      ctx.strokeStyle = "#334155";
+      ctx.beginPath(); ctx.moveTo(20, midY); ctx.lineTo(W - 20, midY); ctx.stroke();
+      const bw = Math.floor((W - 60) / perf.length) - 16;
+      perf.forEach((s, i) => {
+        const x = 35 + i * (bw + 16);
+        const val = s.net_pnl_inr || 0;
+        const bh = Math.max(4, Math.round((Math.abs(val) / maxAbs) * (H / 2 - 28)));
+        ctx.fillStyle = val >= 0 ? "#10b981" : "#ef4444";
+        if (val >= 0) ctx.fillRect(x, midY - bh, bw, bh);
+        else ctx.fillRect(x, midY, bw, bh);
+        ctx.fillStyle = "#e6edf3"; ctx.font = "11px sans-serif";
+        ctx.fillText(s.strategy_name.slice(0, 14), x, H - 8);
+        ctx.fillText(fmt(val), x, val >= 0 ? midY - bh - 5 : midY + bh + 12);
+      });
+      document.getElementById("fStratTable").innerHTML = perf.map(s =>
+        `<span class="badge" style="margin-right:6px;">${s.strategy_name}: ${fmt(s.net_pnl_inr)} (Win ${s.win_rate_pct}%)</span>`
+      ).join("");
+    }
+
+    function renderStrategies(strats) {
+      const grid = document.getElementById("stratGrid");
+      if (grid.dataset.loaded === "1") return;
+      grid.dataset.loaded = "1";
+      grid.innerHTML = Object.entries(strats).map(([sk, s]) => `
+        <div class="card" style="margin-bottom:0;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <strong style="font-size:14px;">${s.name}</strong>
+            <button id="st_btn_${sk}" class="${s.enabled ? 'green' : 'red'}" onclick="toggleStrategy('${sk}')">${s.enabled ? 'ON' : 'OFF'}</button>
+          </div>
+          <p style="font-size:12px; color:var(--muted); margin:4px 0 8px 0;">${s.description}</p>
+          <div style="font-size:11px; color:var(--gold); margin-bottom:8px;">⚠ ${s.risk_note}</div>
+          <div class="controls">
+            <div><label>Min 8h %</label><input id="st_min_${sk}" type="number" step="0.01" value="${s.min_spread_8h}" style="width:72px;" /></div>
+            <div><label>Lev (x)</label><input id="st_lev_${sk}" type="number" step="1" value="${s.leverage}" style="width:60px;" /></div>
+            <div><label>Max Trades</label><input id="st_max_${sk}" type="number" value="${s.max_trades}" style="width:65px;" /></div>
+            <div><label>Alloc %</label><input id="st_alloc_${sk}" type="number" value="${s.alloc_pct}" style="width:65px;" /></div>
+            <div>
+              <label>Fee</label>
+              <select id="st_fee_${sk}">
+                <option value="MAKER" ${s.fee_mode==='MAKER'?'selected':''}>MAKER</option>
+                <option value="TAKER" ${s.fee_mode==='TAKER'?'selected':''}>TAKER</option>
+              </select>
+            </div>
+            <button class="secondary" onclick="saveStrategy('${sk}')">Save</button>
+          </div>
+        </div>`).join("");
+    }
+
+    async function toggleStrategy(sk) {
+      const cur = latestFundingPaper.strategies[sk].enabled;
+      const res = await fetch("/api/funding/config", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({strategies: {[sk]: {enabled: !cur}}})
+      });
+      const data = await res.json();
+      document.getElementById("stratGrid").dataset.loaded = "0";
+      renderFundingPaper(data.paper);
+    }
+
+    async function saveStrategy(sk) {
+      const payload = {
+        strategies: {
+          [sk]: {
+            min_spread_8h: parseFloat(document.getElementById("st_min_" + sk).value),
+            leverage: parseFloat(document.getElementById("st_lev_" + sk).value),
+            max_trades: parseInt(document.getElementById("st_max_" + sk).value),
+            alloc_pct: parseFloat(document.getElementById("st_alloc_" + sk).value),
+            fee_mode: document.getElementById("st_fee_" + sk).value,
+          }
+        }
+      };
+      const res = await fetch("/api/funding/config", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      renderFundingPaper(data.paper);
+    }
+
+    function renderFundingPaper(p) {
+      if (!p) return;
+      latestFundingPaper = p;
+      fAlgoEnabled = !!p.algo_enabled;
+      document.getElementById("fEquity").textContent = fmt(p.total_equity_inr);
+      document.getElementById("fDeltaCash").textContent = fmt(p.delta_cash_inr);
+      document.getElementById("fBybitCash").textContent = fmt(p.bybit_cash_inr);
+      document.getElementById("fEarned").textContent = fmt(p.total_funding_inr);
+      document.getElementById("fPnl").textContent = `${fmt(p.unrealized_pnl_inr)} / ${fmt(p.realized_pnl_inr)}`;
+      const rEl = document.getElementById("fRoi");
+      rEl.textContent = p.total_roi_pct + "%";
+      rEl.className = "stat-val " + (p.total_roi_pct >= 0 ? "pos" : "neg");
+
+      const tBtn = document.getElementById("toggleFundingAlgoBtn");
+      tBtn.textContent = fAlgoEnabled ? "Stop Funding Algo (ON)" : "Start Funding Algo (OFF)";
+      tBtn.className = fAlgoEnabled ? "red" : "green";
+
+      if (p.strategies) renderStrategies(p.strategies);
+      drawLineChart("fEqCanvas", "fEqReadout", p.equity_history || [], "equity_inr", pt => `Time: ${pt.ts} IST | Equity: ${fmt(pt.equity_inr)} | Funding Earned: ${fmt(pt.funding_inr)}`);
+      drawStrategyBars(p.strategy_performance || []);
+
+      const ob = document.getElementById("fOpenBody");
+      ob.innerHTML = (p.open_positions && p.open_positions.length) ? p.open_positions.map(pos => `
+        <tr>
+          <td><strong>${pos.coin}</strong></td>
+          <td><span class="badge">${pos.strategy_name}</span></td>
+          <td>LONG ${pos.long_ex} / SHORT ${pos.short_ex}</td>
+          <td>${pos.leverage}x</td>
+          <td>${fmt(pos.margin_total_inr)}</td>
+          <td>${pos.cur_spread_8h}%</td>
+          <td>${pos.settlements}</td>
+          <td class="pos">${fmt(pos.funding_collected_inr)}</td>
+          <td class="${pos.basis_pnl_inr >= 0 ? 'pos' : 'neg'}">${fmt(pos.basis_pnl_inr)}</td>
+          <td>${fmt(pos.fees_paid_inr)}</td>
+          <td class="${pos.net_pnl_inr >= 0 ? 'pos' : 'neg'}">${fmt(pos.net_pnl_inr)} (${pos.roi_pct}%)</td>
+          <td>
+            <button class="secondary" onclick="openFGraph('${pos.id}', false)">📈 Graph</button>
+            <button class="red" onclick="closeFundingTrade('${pos.id}')">Close</button>
+          </td>
+        </tr>`).join("") : `<tr><td colspan="12" style="text-align:center; color:var(--muted);">No open funding positions. Turn on Funding Algo or send a trade from the Funding Scanner page.</td></tr>`;
+
+      const cb = document.getElementById("fClosedBody");
+      cb.innerHTML = (p.closed_trades && p.closed_trades.length) ? p.closed_trades.map(t => `
+        <tr>
+          <td><strong>${t.coin}</strong></td>
+          <td><span class="badge">${t.strategy_name}</span></td>
+          <td>LONG ${t.long_ex} / SHORT ${t.short_ex}</td>
+          <td>${t.leverage}x</td>
+          <td>${t.settlements}</td>
+          <td class="pos">${fmt(t.funding_collected_inr)}</td>
+          <td class="${t.net_pnl_inr >= 0 ? 'pos' : 'neg'}">${fmt(t.net_pnl_inr)}</td>
+          <td class="${t.roi_pct >= 0 ? 'pos' : 'neg'}">${t.roi_pct}%</td>
+          <td>${t.close_reason}</td>
+          <td>${t.closed_at}</td>
+          <td><button class="secondary" onclick="openFGraph('${t.id}', true)">📈 Graph</button></td>
+        </tr>`).join("") : `<tr><td colspan="11" style="text-align:center; color:var(--muted);">No closed funding trades yet.</td></tr>`;
+    }
+
+    function openFGraph(id, isClosed) {
+      const list = isClosed ? (latestFundingPaper.closed_trades || []) : (latestFundingPaper.open_positions || []);
+      const tr = list.find(x => x.id === id);
+      if (!tr) return;
+      document.getElementById("fModalTitle").textContent = `${tr.coin} (${tr.strategy_name}) — 5-Min Net P&L`;
+      document.getElementById("fGraphModal").style.display = "flex";
+      drawLineChart("fTradeCanvas", "fTradeReadout", tr.history || [], "net_pnl_inr", pt => `Time: ${pt.ts} IST | Net P&L: ${fmt(pt.net_pnl_inr)} | Funding: ${fmt(pt.funding_inr)} | Basis: ${fmt(pt.basis_inr)}`);
+    }
+    function closeFModal() { document.getElementById("fGraphModal").style.display = "none"; }
+
+    async function fetchFundingPaperTick() {
+      try {
+        const res = await fetch("/api/funding/tick?top_n=10&bg_interval=5&min_spread=0&fee_mode=MAKER");
+        const data = await res.json();
+        const scan = data.scan || {};
+        document.getElementById("lastUpdate").textContent = "Updated: " + (scan.timestamp || "");
+        const wBox = document.getElementById("warnBox");
+        if (scan.warnings && scan.warnings.length) { wBox.textContent = scan.warnings.join(" | "); wBox.style.display = "block"; }
+        else wBox.style.display = "none";
+        renderFundingPaper(data.paper);
+      } catch (e) {}
+    }
+
+    async function closeFundingTrade(id) {
+      const res = await fetch("/api/funding/close/" + encodeURIComponent(id), {method: "POST"});
+      const data = await res.json();
+      renderFundingPaper(data.paper);
+    }
+
+    async function addFundingMoney(amt, target) {
+      const res = await fetch("/api/funding/add-funds", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({amount_inr: amt, target})
+      });
+      const data = await res.json();
+      renderFundingPaper(data.paper);
+    }
+
+    function addCustomFundingMoney() {
+      const amt = parseFloat(document.getElementById("customFundAmt").value);
+      const tgt = document.getElementById("customFundTarget").value;
+      if (amt > 0) addFundingMoney(amt, tgt);
+    }
+
+    async function saveFundingGlobal() {
+      const res = await fetch("/api/funding/config", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          delta_rate: parseFloat(document.getElementById("fDeltaRate").value) || 85,
+          bybit_rate: parseFloat(document.getElementById("fBybitRate").value) || 102,
+        })
+      });
+      const data = await res.json();
+      renderFundingPaper(data.paper);
+    }
+
+    async function resetFunding() {
+      if (!confirm("Reset Funding Paper Account back to ₹10,00,000?")) return;
+      const res = await fetch("/api/funding/reset", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({starting_capital_inr: 1000000})
+      });
+      const data = await res.json();
+      document.getElementById("stratGrid").dataset.loaded = "0";
+      renderFundingPaper(data.paper);
+    }
+
+    document.getElementById("toggleFundingAlgoBtn").addEventListener("click", async () => {
+      const res = await fetch("/api/funding/config", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({algo_enabled: !fAlgoEnabled})
+      });
+      const data = await res.json();
+      renderFundingPaper(data.paper);
+    });
+
+    fetchFundingPaperTick();
+    setInterval(fetchFundingPaperTick, 1000);
+  </script>
+</body>
+</html>

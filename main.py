@@ -51,6 +51,11 @@ def funding_page() -> HTMLResponse:
     return _render_html("funding.html")
 
 
+@app.get("/funding-paper", response_class=HTMLResponse)
+def funding_paper_page() -> HTMLResponse:
+    return _render_html("funding_paper.html")
+
+
 @app.get("/live", response_class=HTMLResponse)
 def live_page() -> HTMLResponse:
     return _render_html("live.html")
