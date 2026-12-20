@@ -38,6 +38,16 @@
     .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,0.75); display: none; align-items: center; justify-content: center; z-index: 50; }
     .modal { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px; width: min(760px, 95vw); }
     canvas { width: 100%; height: 220px; background: #0c121c; border-radius: 8px; border: 1px solid var(--border); cursor: crosshair; }
+    .tf-bar { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
+    .tf-btn { background: #1e293b; color: var(--muted); border: 1px solid var(--border); padding: 4px 9px; font-size: 11px; border-radius: 6px; cursor: pointer; font-weight: 600; }
+    .tf-btn.active { background: var(--blue); color: #fff; border-color: var(--blue); }
+    .slider-row { display: flex; gap: 10px; align-items: center; margin-top: 8px; font-size: 11px; color: var(--muted); flex-wrap: wrap; }
+    .slider-row input[type=range] { flex: 1; min-width: 110px; accent-color: var(--gold); cursor: pointer; padding: 0; }
+    .calc-box { background: #0c121c; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; font-size: 12.5px; }
+    .calc-title { font-size: 12px; font-weight: 700; color: var(--gold); margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.4px; }
+    .calc-line { display: flex; justify-content: space-between; padding: 2px 0; border-bottom: 1px dashed #1e293b; }
+    .calc-line:last-child { border-bottom: none; }
+    .alert-pill { background: #7f1d1d; color: #fecaca; padding: 2px 6px; border-radius: 5px; font-size: 10.5px; font-weight: 700; }
   </style>
 </head>
 <body>
@@ -52,6 +62,7 @@
 
   <div class="container">
     <div id="warnBox" class="warn"></div>
+    <div id="liqAlertBanner" class="warn" style="display:none; border-color:#f59e0b; background:#422006; color:#fde68a;"></div>
 
     <!-- Virtual Account Summary -->
     <div class="grid" style="margin-bottom:16px;">
@@ -103,14 +114,29 @@
     <div class="strat-grid" style="grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));">
       <div class="card">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; gap:8px; flex-wrap:wrap;">
-          <h3 style="margin:0; font-size:15px;">Portfolio P&L & Funding Curve (5-Min Crosshair)</h3>
-          <select id="fEqMetric" onchange="if(latestFundingPaper) renderFundingPaper(latestFundingPaper)" style="padding:4px 8px; font-size:12px;">
-            <option value="net_pnl_inr">Net P&L (₹)</option>
-            <option value="equity_inr">Total Equity (₹)</option>
-            <option value="funding_inr">Funding Earned (₹)</option>
-          </select>
+          <h3 style="margin:0; font-size:15px;">Portfolio P&L & Funding Curve (Full History)</h3>
+          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+            <div class="tf-bar" id="eqTfBar">
+              <button class="tf-btn" onclick="setEqTf('1H')">1H</button>
+              <button class="tf-btn" onclick="setEqTf('6H')">6H</button>
+              <button class="tf-btn" onclick="setEqTf('24H')">24H</button>
+              <button class="tf-btn" onclick="setEqTf('7D')">7D</button>
+              <button class="tf-btn active" onclick="setEqTf('ALL')">ALL</button>
+            </div>
+            <select id="fEqMetric" onchange="if(latestFundingPaper) drawEqSection()" style="padding:4px 8px; font-size:12px;">
+              <option value="net_pnl_inr">Net P&L (₹)</option>
+              <option value="equity_inr">Total Equity (₹)</option>
+              <option value="funding_inr">Funding Earned (₹)</option>
+            </select>
+          </div>
         </div>
         <canvas id="fEqCanvas" width="600" height="240"></canvas>
+        <div class="slider-row">
+          <span>Slide Window:</span>
+          <input type="range" id="eqStartSlider" min="0" max="100" value="0" oninput="onEqSlider()" />
+          <input type="range" id="eqEndSlider" min="0" max="100" value="100" oninput="onEqSlider()" />
+          <span id="eqWindowLabel">ALL</span>
+        </div>
         <div id="fEqReadout" style="font-size:12px; color:var(--muted); margin-top:6px;">Hover or tap chart to inspect exact Time (IST) & Value.</div>
       </div>
       <div class="card">
@@ -128,7 +154,7 @@
           <thead>
             <tr>
               <th>Coin</th><th>Strategy Name</th><th>Direction</th><th>Lev</th><th>Margin (₹)</th>
-              <th>Spread 8h</th><th>Settlements</th><th>Funding (₹)</th><th>Basis (₹)</th><th>Fees (₹)</th><th>Net P&L (₹)</th><th>Actions</th>
+              <th>Spread 8h</th><th>Settlements</th><th>Funding (₹)</th><th>Basis (₹)</th><th>Fees (₹)</th><th>Liq Dist %</th><th>Net P&L (₹)</th><th>Actions</th>
             </tr>
           </thead>
           <tbody id="fOpenBody"></tbody>
@@ -155,12 +181,37 @@
 
   <div id="fGraphModal" class="modal-bg" onclick="if(event.target===this) closeFModal()">
     <div class="modal">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:8px; flex-wrap:wrap;">
         <h3 style="margin:0;" id="fModalTitle">Funding Trade Graph</h3>
-        <button class="secondary" onclick="closeFModal()">Close</button>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <div class="tf-bar" id="trTfBar">
+            <button class="tf-btn" onclick="setTrTf('1H')">1H</button>
+            <button class="tf-btn" onclick="setTrTf('6H')">6H</button>
+            <button class="tf-btn" onclick="setTrTf('24H')">24H</button>
+            <button class="tf-btn" onclick="setTrTf('7D')">7D</button>
+            <button class="tf-btn active" onclick="setTrTf('ALL')">ALL</button>
+          </div>
+          <button class="secondary" onclick="closeFModal()">Close</button>
+        </div>
       </div>
       <canvas id="fTradeCanvas" width="700" height="220"></canvas>
+      <div class="slider-row">
+        <span>Slide Window:</span>
+        <input type="range" id="trStartSlider" min="0" max="100" value="0" oninput="onTrSlider()" />
+        <input type="range" id="trEndSlider" min="0" max="100" value="100" oninput="onTrSlider()" />
+        <span id="trWindowLabel">ALL</span>
+      </div>
       <div id="fTradeReadout" style="font-size:12px; color:var(--muted); margin-top:8px;">Hover chart to inspect values.</div>
+    </div>
+  </div>
+
+  <div id="fCalcModal" class="modal-bg" onclick="if(event.target===this) closeFCalc()">
+    <div class="modal" style="max-height:88vh; overflow-y:auto;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <h3 style="margin:0;" id="fCalcTitle">🧮 Funding Calculation Breakdown</h3>
+        <button class="secondary" onclick="closeFCalc()">Close</button>
+      </div>
+      <div id="fCalcBody"></div>
     </div>
   </div>
 
@@ -178,6 +229,63 @@
       return "₹" + n.toFixed(0);
     }
 
+    let eqTf = "ALL", eqStartPct = 0, eqEndPct = 100;
+    let trTf = "ALL", trStartPct = 0, trEndPct = 100, activeTradeModal = null;
+
+    function filterByTimeframe(pts, tf) {
+      if (!pts || !pts.length || tf === "ALL") return pts || [];
+      const secMap = { "1H": 3600, "6H": 21600, "24H": 86400, "7D": 604800 };
+      const win = secMap[tf];
+      if (!win) return pts;
+      const lastEp = Number(pts[pts.length - 1].ts_epoch || 0);
+      if (lastEp <= 0) return pts;
+      const filtered = pts.filter(p => Number(p.ts_epoch || 0) >= (lastEp - win));
+      return filtered.length ? filtered : pts.slice(-1);
+    }
+
+    function sliceBySliders(pts, sPct, ePct) {
+      if (!pts || pts.length <= 1) return pts || [];
+      const n = pts.length;
+      let i0 = Math.floor((Math.min(sPct, ePct) / 100) * (n - 1));
+      let i1 = Math.ceil((Math.max(sPct, ePct) / 100) * (n - 1));
+      if (i1 <= i0) i1 = Math.min(n - 1, i0 + 1);
+      return pts.slice(i0, i1 + 1);
+    }
+
+    function setEqTf(tf) {
+      eqTf = tf;
+      eqStartPct = 0; eqEndPct = 100;
+      document.getElementById("eqStartSlider").value = 0;
+      document.getElementById("eqEndSlider").value = 100;
+      document.querySelectorAll("#eqTfBar .tf-btn").forEach(b => b.classList.toggle("active", b.textContent === tf));
+      drawEqSection();
+    }
+
+    function onEqSlider() {
+      let s = Number(document.getElementById("eqStartSlider").value);
+      let e = Number(document.getElementById("eqEndSlider").value);
+      if (s > e) { const t = s; s = e; e = t; }
+      eqStartPct = s; eqEndPct = e;
+      drawEqSection();
+    }
+
+    function setTrTf(tf) {
+      trTf = tf;
+      trStartPct = 0; trEndPct = 100;
+      document.getElementById("trStartSlider").value = 0;
+      document.getElementById("trEndSlider").value = 100;
+      document.querySelectorAll("#trTfBar .tf-btn").forEach(b => b.classList.toggle("active", b.textContent === tf));
+      drawTradeModalChart();
+    }
+
+    function onTrSlider() {
+      let s = Number(document.getElementById("trStartSlider").value);
+      let e = Number(document.getElementById("trEndSlider").value);
+      if (s > e) { const t = s; s = e; e = t; }
+      trStartPct = s; trEndPct = e;
+      drawTradeModalChart();
+    }
+
     function drawLineChart(canvasId, readoutId, pts, valKey, labelFn) {
       const canvas = document.getElementById(canvasId);
       const ctx = canvas.getContext("2d");
@@ -185,7 +293,7 @@
       ctx.clearRect(0, 0, W, H);
       if (!pts || !pts.length) {
         ctx.fillStyle = "#8b9bb4"; ctx.font = "13px sans-serif";
-        ctx.fillText("Waiting for 5-minute data points...", 24, H / 2);
+        ctx.fillText("Waiting for data points...", 24, H / 2);
         document.getElementById(readoutId).textContent = "Waiting for first data point...";
         return;
       }
@@ -200,7 +308,6 @@
       const toX = i => padL + (pts.length === 1 ? plotW / 2 : (i / (pts.length - 1)) * plotW);
       const toY = v => padT + plotH - ((v - minV) / (maxV - minV)) * plotH;
 
-      // Grid + Y-axis value labels
       ctx.font = "11px sans-serif";
       for (let g = 0; g <= 4; g++) {
         const y = padT + (g / 4) * plotH;
@@ -212,17 +319,15 @@
         ctx.fillText(fmtAxisVal(v), padL - 6, y + 4);
       }
 
-      // X-axis time labels (start, mid, end)
       ctx.fillStyle = "#8b9bb4";
       ctx.textAlign = "center";
       const xIndices = pts.length === 1 ? [0] : (pts.length === 2 ? [0, 1] : [0, Math.floor((pts.length - 1) / 2), pts.length - 1]);
       xIndices.forEach(idx => {
         const x = toX(idx);
-        const tsLabel = (pts[idx].ts || "") + " IST";
-        ctx.fillText(tsLabel, Math.max(padL + 26, Math.min(W - padR - 26, x)), H - 8);
+        const tsLabel = (pts[idx].ts_full || pts[idx].ts || "") + " IST";
+        ctx.fillText(tsLabel, Math.max(padL + 36, Math.min(W - padR - 36, x)), H - 8);
       });
 
-      // Zero baseline if inside range
       if (minV < 0 && maxV > 0) {
         const zy = toY(0);
         ctx.strokeStyle = "#334155"; ctx.setLineDash([4, 4]);
@@ -230,7 +335,6 @@
         ctx.setLineDash([]);
       }
 
-      // Line
       const lastVal = vals[vals.length - 1];
       ctx.strokeStyle = lastVal >= 0 ? "#10b981" : "#ef4444";
       ctx.lineWidth = 2.5;
@@ -241,14 +345,12 @@
       });
       ctx.stroke();
 
-      // Data points
       pts.forEach((p, i) => {
         const x = toX(i), y = toY(vals[i]);
         ctx.fillStyle = vals[i] >= 0 ? "#10b981" : "#ef4444";
-        ctx.beginPath(); ctx.arc(x, y, pts.length <= 20 ? 3.5 : 2, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(x, y, pts.length <= 25 ? 3.5 : 1.8, 0, Math.PI * 2); ctx.fill();
       });
 
-      // Active crosshair & tooltip (defaults to latest point if not hovering)
       let activeIdx = window._chartHoverIdx[canvasId];
       if (activeIdx === undefined || activeIdx === null || activeIdx >= pts.length) {
         activeIdx = pts.length - 1;
@@ -262,8 +364,7 @@
       ctx.fillStyle = "#f59e0b";
       ctx.beginPath(); ctx.arc(ax, ay, 5, 0, Math.PI * 2); ctx.fill();
 
-      // Floating tooltip box on canvas
-      const tipText = `${pts[activeIdx].ts || ""} IST | ${fmt(vals[activeIdx])}`;
+      const tipText = `${pts[activeIdx].ts_full || pts[activeIdx].ts || ""} IST | ${fmt(vals[activeIdx])}`;
       ctx.font = "bold 11px sans-serif";
       const tw = ctx.measureText(tipText).width + 16;
       const tx = Math.min(W - padR - tw, Math.max(padL, ax - tw / 2));
@@ -293,6 +394,27 @@
       };
     }
 
+    function drawEqSection() {
+      if (!latestFundingPaper) return;
+      const raw = latestFundingPaper.equity_history || [];
+      const tfPts = filterByTimeframe(raw, eqTf);
+      const shown = sliceBySliders(tfPts, eqStartPct, eqEndPct);
+      const lbl = shown.length ? `${shown.length}/${raw.length} pts (${shown[0].ts_full || shown[0].ts} → ${shown[shown.length-1].ts_full || shown[shown.length-1].ts})` : "0 pts";
+      document.getElementById("eqWindowLabel").textContent = lbl;
+      const eqMetric = (document.getElementById("fEqMetric") && document.getElementById("fEqMetric").value) || "net_pnl_inr";
+      drawLineChart("fEqCanvas", "fEqReadout", shown, eqMetric, pt => `Time: ${pt.ts_full || pt.ts} IST | Net P&L: ${fmt(pt.net_pnl_inr)} | Equity: ${fmt(pt.equity_inr)} | Funding Earned: ${fmt(pt.funding_inr)}`);
+    }
+
+    function drawTradeModalChart() {
+      if (!activeTradeModal) return;
+      const raw = activeTradeModal.history || [];
+      const tfPts = filterByTimeframe(raw, trTf);
+      const shown = sliceBySliders(tfPts, trStartPct, trEndPct);
+      const lbl = shown.length ? `${shown.length}/${raw.length} pts (${shown[0].ts_full || shown[0].ts} → ${shown[shown.length-1].ts_full || shown[shown.length-1].ts})` : "0 pts";
+      document.getElementById("trWindowLabel").textContent = lbl;
+      drawLineChart("fTradeCanvas", "fTradeReadout", shown, "net_pnl_inr", pt => `Time: ${pt.ts_full || pt.ts} IST | Net P&L: ${fmt(pt.net_pnl_inr)} | Funding: ${fmt(pt.funding_inr)} | Basis: ${fmt(pt.basis_inr)}`);
+    }
+
     function drawStrategyBars(perf) {
       const canvas = document.getElementById("fStratCanvas");
       const ctx = canvas.getContext("2d");
@@ -309,88 +431,65 @@
         const val = s.net_pnl_inr || 0;
         const bh = Math.max(4, Math.round((Math.abs(val) / maxAbs) * (H / 2 - 28)));
         ctx.fillStyle = val >= 0 ? "#10b981" : "#ef4444";
-        if (val >= 0) ctx.fillRect(x, midY - bh, bw, bh);
-        else ctx.fillRect(x, midY, bw, bh);
-        ctx.fillStyle = "#e6edf3"; ctx.font = "11px sans-serif";
-        ctx.fillText(s.strategy_name.slice(0, 14), x, H - 8);
-        ctx.fillText(fmt(val), x, val >= 0 ? midY - bh - 5 : midY + bh + 12);
+        const y = val >= 0 ? midY - bh : midY;
+        ctx.fillRect(x, y, bw, bh);
+        ctx.fillStyle = "#e6edf3";
+        ctx.font = "11px sans-serif";
+        ctx.fillText(s.strategy_name.split(" ")[0], x, H - 8);
+        ctx.fillText(fmt(val), x, val >= 0 ? y - 5 : y + bh + 12);
       });
       document.getElementById("fStratTable").innerHTML = perf.map(s =>
-        `<span class="badge" style="margin-right:6px;">${s.strategy_name}: ${fmt(s.net_pnl_inr)} (Win ${s.win_rate_pct}%)</span>`
+        `<span style="margin-right:12px;"><strong>${s.strategy_name}:</strong> ${fmt(s.net_pnl_inr)} (Win: ${s.win_rate_pct}%, Closed: ${s.closed_count})</span>`
       ).join("");
     }
 
     function renderStrategies(strats) {
       const grid = document.getElementById("stratGrid");
-      if (grid.dataset.loaded === "1") return;
-      grid.dataset.loaded = "1";
-      grid.innerHTML = Object.entries(strats).map(([sk, s]) => `
-        <div class="card" style="margin-bottom:0;">
+      grid.innerHTML = Object.entries(strats).map(([key, s]) => `
+        <div class="strat-card ${s.enabled ? 'on' : ''}">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
             <strong style="font-size:14px;">${s.name}</strong>
-            <button id="st_btn_${sk}" class="${s.enabled ? 'green' : 'red'}" onclick="toggleStrategy('${sk}')">${s.enabled ? 'ON' : 'OFF'}</button>
+            <button class="${s.enabled ? 'green' : 'secondary'}" onclick="toggleStrategy('${key}', ${!s.enabled})">${s.enabled ? 'ON' : 'OFF'}</button>
           </div>
-          <p style="font-size:12px; color:var(--muted); margin:4px 0 8px 0;">${s.description}</p>
-          <div style="font-size:11px; color:var(--gold); margin-bottom:8px;">⚠ ${s.risk_note}</div>
+          <div style="font-size:12px; color:var(--muted); margin-bottom:4px;">${s.description}</div>
+          <div style="font-size:11px; color:var(--gold); margin-bottom:8px;">⚠️ ${s.risk_note}</div>
           <div class="controls">
-            <div><label>Min 8h %</label><input id="st_min_${sk}" type="number" step="0.01" value="${s.min_spread_8h}" style="width:72px;" /></div>
-            <div><label>Lev (x)</label><input id="st_lev_${sk}" type="number" step="1" value="${s.leverage}" style="width:60px;" /></div>
-            <div><label>Max Trades</label><input id="st_max_${sk}" type="number" value="${s.max_trades}" style="width:65px;" /></div>
-            <div><label>Alloc %</label><input id="st_alloc_${sk}" type="number" value="${s.alloc_pct}" style="width:65px;" /></div>
-            <div>
-              <label>Fee</label>
-              <select id="st_fee_${sk}">
-                <option value="MAKER" ${s.fee_mode==='MAKER'?'selected':''}>MAKER</option>
-                <option value="TAKER" ${s.fee_mode==='TAKER'?'selected':''}>TAKER</option>
+            <div><label>Min 8h %</label><input type="number" step="0.01" id="st_${key}_spread" value="${s.min_spread_8h}" style="width:70px;" /></div>
+            <div><label>Leverage</label><input type="number" step="0.5" id="st_${key}_lev" value="${s.leverage}" style="width:60px;" /></div>
+            <div><label>Max Trades</label><input type="number" id="st_${key}_max" value="${s.max_trades}" style="width:55px;" /></div>
+            <div><label>Alloc %</label><input type="number" id="st_${key}_alloc" value="${s.alloc_pct}" style="width:60px;" /></div>
+            <div><label>Fees</label>
+              <select id="st_${key}_fee">
+                <option value="MAKER" ${s.fee_mode === 'MAKER' ? 'selected' : ''}>MAKER</option>
+                <option value="TAKER" ${s.fee_mode === 'TAKER' ? 'selected' : ''}>TAKER</option>
               </select>
             </div>
-            <button class="secondary" onclick="saveStrategy('${sk}')">Save</button>
+            <button class="secondary" onclick="saveStrategy('${key}')">Save</button>
           </div>
-        </div>`).join("");
-    }
-
-    async function toggleStrategy(sk) {
-      const cur = latestFundingPaper.strategies[sk].enabled;
-      const res = await fetch("/api/funding/config", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({strategies: {[sk]: {enabled: !cur}}})
-      });
-      const data = await res.json();
-      document.getElementById("stratGrid").dataset.loaded = "0";
-      renderFundingPaper(data.paper);
-    }
-
-    async function saveStrategy(sk) {
-      const payload = {
-        strategies: {
-          [sk]: {
-            min_spread_8h: parseFloat(document.getElementById("st_min_" + sk).value),
-            leverage: parseFloat(document.getElementById("st_lev_" + sk).value),
-            max_trades: parseInt(document.getElementById("st_max_" + sk).value),
-            alloc_pct: parseFloat(document.getElementById("st_alloc_" + sk).value),
-            fee_mode: document.getElementById("st_fee_" + sk).value,
-          }
-        }
-      };
-      const res = await fetch("/api/funding/config", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify(payload)
-      });
-      const data = await res.json();
-      renderFundingPaper(data.paper);
+        </div>
+      `).join("");
     }
 
     function renderFundingPaper(p) {
       if (!p) return;
       latestFundingPaper = p;
       fAlgoEnabled = !!p.algo_enabled;
-      document.getElementById("fEquity").textContent = fmt(p.total_equity_inr);
+      if (p.config) {
+        document.getElementById("fDeltaRate").value = p.config.delta_rate ?? 85;
+        document.getElementById("fBybitRate").value = p.config.bybit_rate ?? 102;
+        document.getElementById("fFlipExit").value = String(p.config.flip_exit_enabled !== false);
+        document.getElementById("fLiqGuard").value = p.config.liq_guard_pct ?? 75;
+      }
+      document.getElementById("fTotEq").textContent = fmt(p.total_equity_inr);
       document.getElementById("fDeltaCash").textContent = fmt(p.delta_cash_inr);
       document.getElementById("fBybitCash").textContent = fmt(p.bybit_cash_inr);
-      document.getElementById("fEarned").textContent = fmt(p.total_funding_inr);
-      document.getElementById("fPnl").textContent = `${fmt(p.unrealized_pnl_inr)} / ${fmt(p.realized_pnl_inr)}`;
+      const tfEl = document.getElementById("fTotFunding");
+      tfEl.textContent = fmt(p.total_funding_inr);
+      tfEl.className = "stat-val " + (p.total_funding_inr >= 0 ? "pos" : "neg");
+      const nEl = document.getElementById("fNetPnl");
+      const totNet = (p.unrealized_pnl_inr || 0) + (p.realized_pnl_inr || 0);
+      nEl.textContent = fmt(totNet);
+      nEl.className = "stat-val " + (totNet >= 0 ? "pos" : "neg");
       const rEl = document.getElementById("fRoi");
       rEl.textContent = p.total_roi_pct + "%";
       rEl.className = "stat-val " + (p.total_roi_pct >= 0 ? "pos" : "neg");
@@ -400,12 +499,26 @@
       tBtn.className = fAlgoEnabled ? "red" : "green";
 
       if (p.strategies) renderStrategies(p.strategies);
-      const eqMetric = (document.getElementById("fEqMetric") && document.getElementById("fEqMetric").value) || "net_pnl_inr";
-      drawLineChart("fEqCanvas", "fEqReadout", p.equity_history || [], eqMetric, pt => `Time: ${pt.ts} IST | Net P&L: ${fmt(pt.net_pnl_inr)} | Equity: ${fmt(pt.equity_inr)} | Funding Earned: ${fmt(pt.funding_inr)}`);
+      drawEqSection();
       drawStrategyBars(p.strategy_performance || []);
 
+      const liqAlerts = (p.open_positions || []).filter(pos => pos.liq_alert);
+      const liqBanner = document.getElementById("liqAlertBanner");
+      if (liqAlerts.length) {
+        liqBanner.innerHTML = "⚠️ <strong>LIQUIDATION ALERT:</strong> " + liqAlerts.map(a => `${a.coin} (Min Liq Dist: ${a.min_liq_dist_pct}%)`).join(" | ");
+        liqBanner.style.display = "block";
+      } else {
+        liqBanner.style.display = "none";
+      }
+
       const ob = document.getElementById("fOpenBody");
-      ob.innerHTML = (p.open_positions && p.open_positions.length) ? p.open_positions.map(pos => `
+      ob.innerHTML = (p.open_positions && p.open_positions.length) ? p.open_positions.map(pos => {
+        const ld = pos.long_liq_dist_pct ?? 100;
+        const sd = pos.short_liq_dist_pct ?? 100;
+        const liqHtml = pos.liq_alert
+          ? `<span class="alert-pill">⚠️ L:${ld}% | S:${sd}%</span>`
+          : `<span style="color:var(--muted); font-size:11.5px;">L:+${ld}% | S:+${sd}%</span>`;
+        return `
         <tr>
           <td><strong>${pos.coin}</strong></td>
           <td><span class="badge">${pos.strategy_name}</span></td>
@@ -417,12 +530,15 @@
           <td class="pos">${fmt(pos.funding_collected_inr)}</td>
           <td class="${pos.basis_pnl_inr >= 0 ? 'pos' : 'neg'}">${fmt(pos.basis_pnl_inr)}</td>
           <td>${fmt(pos.fees_paid_inr)}</td>
+          <td>${liqHtml}</td>
           <td class="${pos.net_pnl_inr >= 0 ? 'pos' : 'neg'}">${fmt(pos.net_pnl_inr)} (${pos.roi_pct}%)</td>
           <td>
+            <button class="secondary" onclick="openFCalc('${pos.id}', false)">🧮 Calc</button>
             <button class="secondary" onclick="openFGraph('${pos.id}', false)">📈 Graph</button>
             <button class="red" onclick="closeFundingTrade('${pos.id}')">Close</button>
           </td>
-        </tr>`).join("") : `<tr><td colspan="12" style="text-align:center; color:var(--muted);">No open funding positions. Turn on Funding Algo or send a trade from the Funding Scanner page.</td></tr>`;
+        </tr>`;
+      }).join("") : `<tr><td colspan="13" style="text-align:center; color:var(--muted);">No open funding positions. Turn on Funding Algo or send a trade from the Funding Scanner page.</td></tr>`;
 
       const cb = document.getElementById("fClosedBody");
       cb.innerHTML = (p.closed_trades && p.closed_trades.length) ? p.closed_trades.map(t => `
@@ -437,7 +553,10 @@
           <td class="${t.roi_pct >= 0 ? 'pos' : 'neg'}">${t.roi_pct}%</td>
           <td>${t.close_reason}</td>
           <td>${t.closed_at}</td>
-          <td><button class="secondary" onclick="openFGraph('${t.id}', true)">📈 Graph</button></td>
+          <td>
+            <button class="secondary" onclick="openFCalc('${t.id}', true)">🧮 Calc</button>
+            <button class="secondary" onclick="openFGraph('${t.id}', true)">📈 Graph</button>
+          </td>
         </tr>`).join("") : `<tr><td colspan="11" style="text-align:center; color:var(--muted);">No closed funding trades yet.</td></tr>`;
     }
 
@@ -445,11 +564,75 @@
       const list = isClosed ? (latestFundingPaper.closed_trades || []) : (latestFundingPaper.open_positions || []);
       const tr = list.find(x => x.id === id);
       if (!tr) return;
-      document.getElementById("fModalTitle").textContent = `${tr.coin} (${tr.strategy_name}) — 5-Min Net P&L`;
+      activeTradeModal = tr;
+      trTf = "ALL"; trStartPct = 0; trEndPct = 100;
+      document.getElementById("trStartSlider").value = 0;
+      document.getElementById("trEndSlider").value = 100;
+      document.querySelectorAll("#trTfBar .tf-btn").forEach(b => b.classList.toggle("active", b.textContent === "ALL"));
+      document.getElementById("fModalTitle").textContent = `${tr.coin} (${tr.strategy_name}) — Full Net P&L History`;
       document.getElementById("fGraphModal").style.display = "flex";
-      drawLineChart("fTradeCanvas", "fTradeReadout", tr.history || [], "net_pnl_inr", pt => `Time: ${pt.ts} IST | Net P&L: ${fmt(pt.net_pnl_inr)} | Funding: ${fmt(pt.funding_inr)} | Basis: ${fmt(pt.basis_inr)}`);
+      drawTradeModalChart();
     }
     function closeFModal() { document.getElementById("fGraphModal").style.display = "none"; }
+
+    function openFCalc(id, isClosed) {
+      const list = isClosed ? (latestFundingPaper.closed_trades || []) : (latestFundingPaper.open_positions || []);
+      const tr = list.find(x => x.id === id);
+      if (!tr) return;
+      document.getElementById("fCalcTitle").textContent = `🧮 Calculation Breakdown — ${tr.coin} (${tr.strategy_name} | ${tr.leverage}x)`;
+
+      const slog = (tr.settlement_log || []).slice().reverse();
+      const slogHtml = slog.length ? `
+        <div style="max-height:180px; overflow-y:auto;">
+          <table style="font-size:11.5px;">
+            <thead><tr><th>Time (IST)</th><th>Leg</th><th>Exchange</th><th>Rate %</th><th>Payout (₹)</th></tr></thead>
+            <tbody>
+              ${slog.map(s => `<tr><td>${s.ts}</td><td>${s.leg}</td><td>${s.exchange}</td><td>${s.rate_pct}%</td><td class="${s.payout_inr >= 0 ? 'pos' : 'neg'}">${fmt(s.payout_inr)}</td></tr>`).join("")}
+            </tbody>
+          </table>
+        </div>` : `<div style="color:var(--muted); font-size:12px;">No funding settlements recorded yet on this trade.</div>`;
+
+      document.getElementById("fCalcBody").innerHTML = `
+        <div class="calc-box">
+          <div class="calc-title">1. Capital & Position Sizing (Exact Exchange FX)</div>
+          <div class="calc-line"><span>Margin Locked (Delta + Bybit)</span><strong>${fmt(tr.margin_delta_inr)} + ${fmt(tr.margin_bybit_inr)} = ${fmt(tr.margin_total_inr)}</strong></div>
+          <div class="calc-line"><span>Notional Position Size (USD)</span><strong>$${Number(tr.notional_usd || 0).toLocaleString()} / leg</strong></div>
+          <div class="calc-line"><span>Long Leg (${tr.long_ex} @ ₹${tr.long_rate || 85}/$)</span><strong>${fmt(tr.notional_long_inr)}</strong></div>
+          <div class="calc-line"><span>Short Leg (${tr.short_ex} @ ₹${tr.short_rate || 102}/$)</span><strong>${fmt(tr.notional_short_inr)}</strong></div>
+        </div>
+        <div class="calc-box">
+          <div class="calc-title">2. Entry & Exit Fees (${tr.fee_mode} — Delta incl. 18% GST)</div>
+          <div class="calc-line"><span>Long Entry Fee (${tr.long_ex} ${tr.long_fee_pct || 0.0236}%)</span><strong>${fmt(tr.entry_fee_long_inr)}</strong></div>
+          <div class="calc-line"><span>Short Entry Fee (${tr.short_ex} ${tr.short_fee_pct || 0.02}%)</span><strong>${fmt(tr.entry_fee_short_inr)}</strong></div>
+          <div class="calc-line"><span>Total Fees Paid So Far</span><strong>${fmt(tr.fees_paid_inr)}</strong></div>
+          <div class="calc-line"><span>Est. Exit Fee (if closed)</span><strong>${fmt(tr.est_exit_fee_inr)}</strong></div>
+        </div>
+        <div class="calc-box">
+          <div class="calc-title">3. Funding Collected (${tr.settlements} Settlements)</div>
+          <div class="calc-line"><span>Long Leg (${tr.long_ex}) Funding</span><strong class="${(tr.long_funding_inr||0)>=0?'pos':'neg'}">${fmt(tr.long_funding_inr)}</strong></div>
+          <div class="calc-line"><span>Short Leg (${tr.short_ex}) Funding</span><strong class="${(tr.short_funding_inr||0)>=0?'pos':'neg'}">${fmt(tr.short_funding_inr)}</strong></div>
+          <div class="calc-line"><span>Total Funding Earned</span><strong class="pos">${fmt(tr.funding_collected_inr)}</strong></div>
+        </div>
+        <div class="calc-box">
+          <div class="calc-title">4. Basis / Price P&L & Liquidation Distance</div>
+          <div class="calc-line"><span>Long Price (${tr.entry_long_price} → ${tr.cur_long_price})</span><strong class="${(tr.long_basis_inr||0)>=0?'pos':'neg'}">${fmt(tr.long_basis_inr)}</strong></div>
+          <div class="calc-line"><span>Short Price (${tr.entry_short_price} → ${tr.cur_short_price})</span><strong class="${(tr.short_basis_inr||0)>=0?'pos':'neg'}">${fmt(tr.short_basis_inr)}</strong></div>
+          <div class="calc-line"><span>Net Basis P&L</span><strong class="${tr.basis_pnl_inr>=0?'pos':'neg'}">${fmt(tr.basis_pnl_inr)}</strong></div>
+          <div class="calc-line"><span>Long Liq Price / Buffer</span><strong>$${tr.long_liq_price || 0} (+${tr.long_liq_dist_pct ?? 100}%)</strong></div>
+          <div class="calc-line"><span>Short Liq Price / Buffer</span><strong>$${tr.short_liq_price || 0} (+${tr.short_liq_dist_pct ?? 100}%)</strong></div>
+        </div>
+        <div class="calc-box">
+          <div class="calc-title">5. Net P&L & ROI %</div>
+          <div class="calc-line"><span>Funding (${fmt(tr.funding_collected_inr)}) + Basis (${fmt(tr.basis_pnl_inr)}) − Fees (${fmt(tr.fees_paid_inr)})</span><strong class="${tr.net_pnl_inr>=0?'pos':'neg'}">${fmt(tr.net_pnl_inr)} (${tr.roi_pct}%)</strong></div>
+        </div>
+        <div class="calc-box">
+          <div class="calc-title">6. Settlement History Log (1h / 4h / 8h Payouts)</div>
+          ${slogHtml}
+        </div>
+      `;
+      document.getElementById("fCalcModal").style.display = "flex";
+    }
+    function closeFCalc() { document.getElementById("fCalcModal").style.display = "none"; }
 
     async function fetchFundingPaperTick() {
       try {
