@@ -61,6 +61,18 @@ class OptionsPaperEngine:
             self.open_positions: List[Dict[str, Any]] = saved.get("open_positions") or []
             self.closed_trades: List[Dict[str, Any]] = saved.get("closed_trades") or []
             self.equity_history: List[Dict[str, Any]] = saved.get("equity_history") or []
+            base_ep = int(time.time()) - (len(self.equity_history) * 300)
+            for idx, pt in enumerate(self.equity_history):
+                if "ts_epoch" not in pt:
+                    pt["ts_epoch"] = base_ep + idx * 300
+                if "net_pnl_inr" not in pt:
+                    pt["net_pnl_inr"] = round(safe_float(pt.get("equity_inr"), self.starting_capital_inr) - self.starting_capital_inr, 2)
+            for pos in self.open_positions + self.closed_trades:
+                hist = pos.get("history") or []
+                h_base = int(time.time()) - (len(hist) * 300)
+                for idx, pt in enumerate(hist):
+                    if "ts_epoch" not in pt:
+                        pt["ts_epoch"] = h_base + idx * 300
             self.last_graph_ts = safe_float(saved.get("last_graph_ts"), 0.0)
             return
 
@@ -77,10 +89,26 @@ class OptionsPaperEngine:
                 "config": self.config,
                 "open_positions": self.open_positions,
                 "closed_trades": self.closed_trades,
-                "equity_history": self.equity_history[-400:],
+                "equity_history": self.equity_history,
                 "last_graph_ts": self.last_graph_ts,
             },
         )
+
+
+    def _record_equity_point_locked(self, now_ts: Optional[float] = None) -> None:
+        ts_ep = int(now_ts or time.time())
+        now_ist = ist_now()
+        locked_total = sum(p["buy_cost_inr"] + p["margin_locked_inr"] for p in self.open_positions)
+        unrealized = sum(p["mtm_inr"] for p in self.open_positions)
+        eq = round(self.delta_cash_inr + self.shark_cash_inr + locked_total + unrealized, 2)
+        self.equity_history.append({
+            "ts": now_ist.strftime("%d-%b %H:%M"),
+            "ts_epoch": ts_ep,
+            "equity_inr": eq,
+            "unrealized_inr": round(unrealized, 2),
+            "net_pnl_inr": round(eq - self.starting_capital_inr, 2),
+        })
+        self.last_graph_ts = float(ts_ep)
 
     def reset(self, starting_capital_inr: float = 10000000.0) -> None:
         with self.lock:
@@ -295,7 +323,8 @@ class OptionsPaperEngine:
             "opened_at": now_label,
             "history": [
                 {
-                    "ts": ist_now().strftime("%H:%M"),
+                    "ts": ist_now().strftime("%d-%b %H:%M"),
+                    "ts_epoch": int(time.time()),
                     "mtm_inr": round(-breakdown["total_fees_inr"], 2),
                     "mtm_usd": round(-breakdown["total_fees_usd"], 2),
                     "d_price": row["buy_price"],
@@ -304,6 +333,7 @@ class OptionsPaperEngine:
             ],
         }
         self.open_positions.append(pos)
+        self._record_equity_point_locked()
         self._save_locked()
         return pos
 
@@ -352,9 +382,18 @@ class OptionsPaperEngine:
             "close_reason": reason,
             "closed_at": ist_str(),
         }
+        closed.setdefault("history", []).append({
+            "ts": ist_now().strftime("%d-%b %H:%M"),
+            "ts_epoch": int(time.time()),
+            "mtm_inr": closed["realized_inr"],
+            "mtm_usd": closed["realized_usd"],
+            "d_price": round(cur_d, 2),
+            "b_price": round(cur_b, 2),
+        })
         self.closed_trades.insert(0, closed)
         if len(self.closed_trades) > 200:
             self.closed_trades = self.closed_trades[:200]
+        self._record_equity_point_locked()
         self._save_locked()
         return closed
 
@@ -412,14 +451,13 @@ class OptionsPaperEngine:
                 if record_graph:
                     hist = pos.setdefault("history", [])
                     hist.append({
-                        "ts": now_ist.strftime("%H:%M"),
+                        "ts": now_ist.strftime("%d-%b %H:%M"),
+                        "ts_epoch": int(now_ts),
                         "mtm_inr": mtm_inr,
                         "mtm_usd": mtm_usd,
                         "d_price": dp,
                         "b_price": bp,
                     })
-                    if len(hist) > 288:
-                        pos["history"] = hist[-288:]
 
             for idx, reason, cd, cb in reversed(to_close):
                 self._close_position_locked(idx, reason, cd, cb)
@@ -452,17 +490,7 @@ class OptionsPaperEngine:
                             open_syms.add((r["delta_symbol"], r["bybit_symbol"]))
 
             if record_graph or not self.equity_history:
-                self.last_graph_ts = now_ts
-                locked_total = sum(p["buy_cost_inr"] + p["margin_locked_inr"] for p in self.open_positions)
-                unrealized = sum(p["mtm_inr"] for p in self.open_positions)
-                eq = round(self.delta_cash_inr + self.shark_cash_inr + locked_total + unrealized, 2)
-                self.equity_history.append({
-                    "ts": now_ist.strftime("%H:%M"),
-                    "equity_inr": eq,
-                    "unrealized_inr": round(unrealized, 2),
-                })
-                if len(self.equity_history) > 288:
-                    self.equity_history = self.equity_history[-288:]
+                self._record_equity_point_locked(now_ts)
 
             self._save_locked()
 

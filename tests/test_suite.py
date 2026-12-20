@@ -165,6 +165,7 @@ def run_tests() -> None:
     assert "min_liq_dist_pct" in opened and "settlement_log" in opened
     assert len(FUNDING_PAPER_ENGINE.snapshot()["equity_history"]) >= 1
     assert "ts_epoch" in FUNDING_PAPER_ENGINE.snapshot()["equity_history"][0]
+    assert "ts_epoch" in PAPER_ENGINE.snapshot()["equity_history"][0]
 
     # 6. Live Vault PIN & Kill Switch
     r_bad = client.post("/api/live/toggle", json={"pin": "0000", "options_live_enabled": True})

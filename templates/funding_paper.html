@@ -445,6 +445,8 @@
 
     function renderStrategies(strats) {
       const grid = document.getElementById("stratGrid");
+      if (grid.dataset.loaded === "1" && grid.contains(document.activeElement)) return;
+      grid.dataset.loaded = "1";
       grid.innerHTML = Object.entries(strats).map(([key, s]) => `
         <div class="strat-card ${s.enabled ? 'on' : ''}">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
@@ -475,20 +477,20 @@
       latestFundingPaper = p;
       fAlgoEnabled = !!p.algo_enabled;
       if (p.config) {
-        document.getElementById("fDeltaRate").value = p.config.delta_rate ?? 85;
-        document.getElementById("fBybitRate").value = p.config.bybit_rate ?? 102;
-        document.getElementById("fFlipExit").value = String(p.config.flip_exit_enabled !== false);
-        document.getElementById("fLiqGuard").value = p.config.liq_guard_pct ?? 75;
+        const drEl = document.getElementById("fDeltaRate");
+        const brEl = document.getElementById("fBybitRate");
+        if (drEl && document.activeElement !== drEl) drEl.value = p.config.delta_rate ?? 85;
+        if (brEl && document.activeElement !== brEl) brEl.value = p.config.bybit_rate ?? 102;
       }
-      document.getElementById("fTotEq").textContent = fmt(p.total_equity_inr);
+      document.getElementById("fEquity").textContent = fmt(p.total_equity_inr);
       document.getElementById("fDeltaCash").textContent = fmt(p.delta_cash_inr);
       document.getElementById("fBybitCash").textContent = fmt(p.bybit_cash_inr);
-      const tfEl = document.getElementById("fTotFunding");
+      const tfEl = document.getElementById("fEarned");
       tfEl.textContent = fmt(p.total_funding_inr);
       tfEl.className = "stat-val " + (p.total_funding_inr >= 0 ? "pos" : "neg");
-      const nEl = document.getElementById("fNetPnl");
+      const nEl = document.getElementById("fPnl");
       const totNet = (p.unrealized_pnl_inr || 0) + (p.realized_pnl_inr || 0);
-      nEl.textContent = fmt(totNet);
+      nEl.textContent = fmt(p.unrealized_pnl_inr || 0) + " / " + fmt(p.realized_pnl_inr || 0);
       nEl.className = "stat-val " + (totNet >= 0 ? "pos" : "neg");
       const rEl = document.getElementById("fRoi");
       rEl.textContent = p.total_roi_pct + "%";

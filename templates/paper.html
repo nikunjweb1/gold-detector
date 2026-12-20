@@ -34,6 +34,11 @@
     .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,0.75); display: none; align-items: center; justify-content: center; z-index: 50; }
     .modal { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px; width: min(760px, 95vw); }
     canvas { width: 100%; height: 240px; background: #0c121c; border-radius: 8px; border: 1px solid var(--border); cursor: crosshair; }
+    .tf-bar { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+    .tf-btn { background: #1e293b; color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 700; cursor: pointer; }
+    .tf-btn.active { background: var(--blue); color: #fff; border-color: var(--blue); }
+    .slider-row { display: flex; gap: 10px; align-items: center; margin-top: 8px; font-size: 11.5px; color: var(--muted); flex-wrap: wrap; }
+    .slider-row input[type="range"] { flex: 1; min-width: 110px; padding: 0; accent-color: var(--blue); }
   </style>
 </head>
 <body>
@@ -71,21 +76,9 @@
           <div><label>Max Alloc %</label><input type="number" id="algoMaxAlloc" value="20" style="width:80px;" /></div>
           <div><label>Max Open</label><input type="number" id="algoMaxTrades" value="5" style="width:70px;" /></div>
           <div><label>Min Qty</label><input type="number" id="algoMinQty" value="0.01" step="0.01" style="width:75px;" /></div>
-          <div><label>Delta ₹/$</label><input type="number" id="algoDeltaRate" value="85" style="width:70px;" /></div>
-          <div><label>Shark ₹/$</label><input type="number" id="algoSharkRate" value="102" style="width:70px;" /></div>
-          <div><label>Delta Fee %</label><input type="number" id="algoDeltaFeePct" value="0.015" step="0.005" style="width:72px;" /></div>
-          <div><label>Delta Cap %</label><input type="number" id="algoDeltaCapPct" value="10" step="0.5" style="width:70px;" /></div>
-          <div><label>Delta GST %</label><input type="number" id="algoDeltaGstPct" value="18" step="1" style="width:68px;" /></div>
-          <div><label>Bybit/Shark Fee %</label><input type="number" id="algoSharkFeePct" value="0.02" step="0.005" style="width:82px;" /></div>
-          <div><label>Bybit Cap %</label><input type="number" id="algoSharkCapPct" value="12.5" step="0.5" style="width:72px;" /></div>
-          <div><label>Bybit GST %</label><input type="number" id="algoSharkGstPct" value="0" step="1" style="width:68px;" /></div>
-          <div>
-            <label>0 Fee Expiry</label>
-            <select id="algoZeroExp">
-              <option value="true" selected>Yes (Real)</option>
-              <option value="false">No</option>
-            </select>
-          </div>
+          <div><label>Delta ₹/$</label><input type="number" id="algoDeltaRate" value="85" style="width:75px;" /></div>
+          <div><label>Shark ₹/$</label><input type="number" id="algoSharkRate" value="102" style="width:75px;" /></div>
+          <div><label>Fee/Leg $</label><input type="number" id="algoFee" value="1.5" step="0.1" style="width:75px;" /></div>
           <div>
             <label>MTM Mode</label>
             <select id="algoMtmMode">
@@ -118,9 +111,31 @@
     </div>
 
     <div class="card">
-      <h3 style="margin:0 0 10px 0; font-size:15px;">Portfolio Equity Curve (5-Min Intervals — Hover/Click for Details)</h3>
-      <canvas id="eqCanvas" width="900" height="220"></canvas>
-      <div id="eqReadout" style="font-size:12px; color:var(--muted); margin-top:6px;">Hover or click chart to inspect timestamp & equity.</div>
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; gap:8px; flex-wrap:wrap;">
+        <h3 style="margin:0; font-size:15px;">Portfolio Equity Curve (Full History)</h3>
+        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+          <div class="tf-bar" id="eqTfBar">
+            <button class="tf-btn" onclick="setEqTf('1H')">1H</button>
+            <button class="tf-btn" onclick="setEqTf('6H')">6H</button>
+            <button class="tf-btn" onclick="setEqTf('24H')">24H</button>
+            <button class="tf-btn" onclick="setEqTf('7D')">7D</button>
+            <button class="tf-btn active" onclick="setEqTf('ALL')">ALL</button>
+          </div>
+          <select id="eqMetric" onchange="drawEqSection()" style="padding:4px 8px; font-size:12px;">
+            <option value="equity_inr">Total Equity (₹)</option>
+            <option value="net_pnl_inr">Net P&L (₹)</option>
+            <option value="unrealized_inr">Unrealized MTM (₹)</option>
+          </select>
+        </div>
+      </div>
+      <canvas id="eqCanvas" width="900" height="240"></canvas>
+      <div class="slider-row">
+        <span>Window:</span>
+        <input type="range" id="eqStartSlider" min="0" max="100" value="0" oninput="onEqSlide()" />
+        <input type="range" id="eqEndSlider" min="0" max="100" value="100" oninput="onEqSlide()" />
+        <span id="eqRangeLabel">All data</span>
+      </div>
+      <div id="eqReadout" style="font-size:12px; color:var(--muted); margin-top:6px;">Hover or tap chart to inspect timestamp & equity.</div>
     </div>
 
     <div class="card">
@@ -130,7 +145,7 @@
           <thead>
             <tr>
               <th>Contract</th><th>Qty</th><th>Entry Buy / Sell</th><th>Current D / B</th>
-              <th>Entry Fees (₹)</th><th>Expected P&L</th><th>Live MTM (INR)</th><th>Mode</th><th>Opened</th><th>Actions</th>
+              <th>Expected P&L</th><th>Live MTM (INR)</th><th>Mode</th><th>Opened</th><th>Actions</th>
             </tr>
           </thead>
           <tbody id="openBody"></tbody>
@@ -145,7 +160,7 @@
           <thead>
             <tr>
               <th>Contract</th><th>Qty</th><th>Entry Buy / Sell</th><th>Exit D / B</th>
-              <th>Total Fees (₹)</th><th>Realized P&L (INR)</th><th>Reason</th><th>Opened</th><th>Closed</th><th>Actions</th>
+              <th>Realized P&L (INR)</th><th>Reason</th><th>Opened</th><th>Closed</th><th>Graph</th>
             </tr>
           </thead>
           <tbody id="closedBody"></tbody>
@@ -156,129 +171,143 @@
 
   <div id="graphModal" class="modal-bg" onclick="if(event.target===this) closeModal()">
     <div class="modal">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-        <h3 style="margin:0;" id="modalTitle">Trade 5-Min P&L Graph</h3>
-        <button class="secondary" onclick="closeModal()">Close</button>
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:8px; flex-wrap:wrap;">
+        <h3 style="margin:0;" id="modalTitle">Trade Full-History MTM Graph</h3>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <div class="tf-bar" id="trTfBar">
+            <button class="tf-btn" onclick="setTrTf('1H')">1H</button>
+            <button class="tf-btn" onclick="setTrTf('6H')">6H</button>
+            <button class="tf-btn" onclick="setTrTf('24H')">24H</button>
+            <button class="tf-btn" onclick="setTrTf('7D')">7D</button>
+            <button class="tf-btn active" onclick="setTrTf('ALL')">ALL</button>
+          </div>
+          <button class="secondary" onclick="closeModal()">Close</button>
+        </div>
       </div>
       <canvas id="tradeCanvas" width="700" height="240"></canvas>
-      <div id="tradeReadout" style="font-size:12px; color:var(--muted); margin-top:8px;">Hover or click chart to inspect values.</div>
-    </div>
-  </div>
-
-  <div id="calcModal" class="modal-bg" onclick="if(event.target===this) closeCalcModal()">
-    <div class="modal" style="width:min(780px, 95vw); max-height:90vh; overflow-y:auto;">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-        <h3 style="margin:0;" id="calcModalTitle">🧮 Trade Calculation Breakdown</h3>
-        <button class="secondary" onclick="closeCalcModal()">Close</button>
+      <div class="slider-row">
+        <span>Window:</span>
+        <input type="range" id="trStartSlider" min="0" max="100" value="0" oninput="onTrSlide()" />
+        <input type="range" id="trEndSlider" min="0" max="100" value="100" oninput="onTrSlide()" />
+        <span id="trRangeLabel">All data</span>
       </div>
-      <div id="calcModalBody" style="font-size:13px; line-height:1.6;"></div>
+      <div id="tradeReadout" style="font-size:12px; color:var(--muted); margin-top:8px;">Hover or click chart to inspect values.</div>
     </div>
   </div>
 
   <script>
     let algoEnabled = false;
     let latestPaper = null;
-    let configSyncedOnce = false;
     const fmt = v => "₹" + Number(v || 0).toLocaleString("en-IN", {maximumFractionDigits: 2});
 
-    function closeCalcModal() { document.getElementById("calcModal").style.display = "none"; }
+    let eqTf = "ALL";
+    let trTf = "ALL";
+    let activeTradeGraph = null;
+    window._chartHoverIdx = window._chartHoverIdx || {};
 
-    function openCalcModal(id, isClosed) {
-      const list = isClosed ? (latestPaper.closed_trades || []) : (latestPaper.open_positions || []);
-      const t = list.find(x => x.id === id);
-      if (!t) return;
-      const qty = Number(t.qty || 0);
-      const dRate = Number(t.delta_rate || 85);
-      const sRate = Number(t.shark_rate || 102);
-      const spot = Number(t.spot_usd || 0);
-      const eBuy = Number(t.entry_buy_usd || 0);
-      const eSell = Number(t.entry_sell_usd || 0);
-
-      const buyGrossInr = t.buy_gross_inr ?? (eBuy * qty * dRate);
-      const sellGrossInr = t.sell_gross_inr ?? (eSell * qty * sRate);
-      const dFeeUsd = Number(t.entry_fee_delta_usd ?? t.fee_per_leg_usd ?? 0);
-      const sFeeUsd = Number(t.entry_fee_shark_usd ?? t.fee_per_leg_usd ?? 0);
-      const dFeeInr = Number(t.entry_fee_delta_inr ?? (dFeeUsd * dRate));
-      const sFeeInr = Number(t.entry_fee_shark_inr ?? (sFeeUsd * sRate));
-      const entryFeesInr = Number(t.entry_fees_inr ?? (dFeeInr + sFeeInr));
-
-      const dFeePct = t.delta_fee_pct ?? 0.015;
-      const dCapPct = t.delta_cap_pct ?? 10;
-      const dGstPct = t.delta_gst_pct ?? 18;
-      const sFeePct = t.shark_fee_pct ?? 0.02;
-      const sCapPct = t.shark_cap_pct ?? 12.5;
-      const sGstPct = t.shark_gst_pct ?? 0;
-
-      const curD = isClosed ? Number(t.exit_d_usd ?? eBuy) : Number(t.cur_d_price ?? eBuy);
-      const curB = isClosed ? Number(t.exit_b_usd ?? eSell) : Number(t.cur_b_price ?? eSell);
-      const exDFeeInr = isClosed ? Number(t.exit_fee_delta_inr ?? 0) : Number(t.est_exit_fee_delta_inr ?? 0);
-      const exSFeeInr = isClosed ? Number(t.exit_fee_shark_inr ?? 0) : Number(t.est_exit_fee_shark_inr ?? 0);
-      const exFeesInr = isClosed ? Number(t.exit_fees_inr ?? (exDFeeInr + exSFeeInr)) : Number(t.est_exit_fee_inr ?? (exDFeeInr + exSFeeInr));
-
-      const dLegValInr = curD * qty * dRate;
-      const sLegBuybackInr = curB * qty * sRate;
-      const dLegPnl = dLegValInr - Number(t.buy_cost_inr) - exDFeeInr;
-      const sLegPnl = Number(t.sell_credit_inr) - sLegBuybackInr - exSFeeInr;
-      const netVal = isClosed ? Number(t.realized_inr) : Number(t.mtm_inr);
-
-      document.getElementById("calcModalTitle").textContent = `🧮 ${t.asset} ${t.expiry} $${t.strike} ${t.type} (Qty: ${qty}${spot > 0 ? " | Spot: $" + spot : ""})`;
-      document.getElementById("calcModalBody").innerHTML = `
-        <div style="background:#0c121c; border:1px solid var(--border); border-radius:8px; padding:12px; margin-bottom:10px;">
-          <div style="color:var(--gold); font-weight:700; margin-bottom:6px;">1. Entry Buy Leg (Delta @ ₹${dRate}/$)</div>
-          <div>• Option Cost: ${qty} × $${eBuy} × ₹${dRate} = <strong>${fmt(buyGrossInr)}</strong></div>
-          <div>• Real-Exchange Fee: min(${dFeePct}% × Spot, ${dCapPct}% × Premium) + ${dGstPct}% GST = <strong>$${dFeeUsd.toFixed(4)} (${fmt(dFeeInr)})</strong></div>
-          <div>• Total Buy Cost: ${fmt(buyGrossInr)} + ${fmt(dFeeInr)} = <strong>${fmt(t.buy_cost_inr)}</strong></div>
-        </div>
-
-        <div style="background:#0c121c; border:1px solid var(--border); border-radius:8px; padding:12px; margin-bottom:10px;">
-          <div style="color:var(--gold); font-weight:700; margin-bottom:6px;">2. Entry Sell Leg (Bybit/Shark @ ₹${sRate}/$)</div>
-          <div>• Gross Option Credit: ${qty} × $${eSell} × ₹${sRate} = <strong>${fmt(sellGrossInr)}</strong></div>
-          <div>• Real-Exchange Fee: min(${sFeePct}% × Spot, ${sCapPct}% × Premium)${sGstPct > 0 ? " + " + sGstPct + "% GST" : ""} = <strong>$${sFeeUsd.toFixed(4)} (${fmt(sFeeInr)})</strong></div>
-          <div>• Net Sell Credit: ${fmt(sellGrossInr)} − ${fmt(sFeeInr)} = <strong>${fmt(t.sell_credit_inr)}</strong></div>
-          <div>• Margin Locked: max(10% Spot, 110% Premium) = <strong>${fmt(t.margin_locked_inr)}</strong></div>
-        </div>
-
-        <div style="background:#0c121c; border:1px solid var(--border); border-radius:8px; padding:12px; margin-bottom:10px;">
-          <div style="color:var(--green); font-weight:700; margin-bottom:6px;">3. Expected P&L (At Expiry — ₹0 Closing Fee)</div>
-          <div>• Net Sell Credit − Total Buy Cost = ${fmt(t.sell_credit_inr)} − ${fmt(t.buy_cost_inr)} = <strong class="${Number(t.expected_profit_inr) >= 0 ? 'pos' : 'neg'}">${fmt(t.expected_profit_inr)}</strong></div>
-          <div style="font-size:12px; color:var(--muted);">Total Entry Fees Paid: ${fmt(entryFeesInr)}</div>
-        </div>
-
-        <div style="background:#0c121c; border:1px solid var(--border); border-radius:8px; padding:12px;">
-          <div style="color:var(--blue); font-weight:700; margin-bottom:6px;">4. ${isClosed ? "Realized P&L (Closed: " + (t.close_reason || "") + ")" : "Live MTM (If Closed Right Now)"} @ D $${curD} / B $${curB}</div>
-          <div>• Delta Leg Value: (${qty} × $${curD} × ₹${dRate}) = ${fmt(dLegValInr)} → Leg P&L (after ${fmt(exDFeeInr)} exit fee): <strong class="${dLegPnl >= 0 ? 'pos' : 'neg'}">${fmt(dLegPnl)}</strong></div>
-          <div>• Bybit/Shark Buyback: (${qty} × $${curB} × ₹${sRate}) = ${fmt(sLegBuybackInr)} → Leg P&L (after ${fmt(exSFeeInr)} exit fee): <strong class="${sLegPnl >= 0 ? 'pos' : 'neg'}">${fmt(sLegPnl)}</strong></div>
-          <div>• ${isClosed ? "Actual Exit Fees" : "Estimated Early Exit Fees"}: <strong>${fmt(exFeesInr)}</strong></div>
-          <div style="margin-top:6px; padding-top:6px; border-top:1px solid var(--border);">• <strong>Net ${isClosed ? "Realized P&L" : "Live MTM"}:</strong> <strong class="${netVal >= 0 ? 'pos' : 'neg'}" style="font-size:15px;">${fmt(netVal)}</strong></div>
-        </div>
-      `;
-      document.getElementById("calcModal").style.display = "flex";
+    function fmtAxisVal(v) {
+      const n = Number(v || 0);
+      const abs = Math.abs(n);
+      if (abs >= 100000) return "₹" + (n / 100000).toFixed(2) + "L";
+      if (abs >= 1000) return "₹" + (n / 1000).toFixed(1) + "k";
+      return "₹" + n.toFixed(0);
     }
+
+    function filterByTimeframe(pts, tf) {
+      if (!pts || !pts.length || tf === "ALL") return pts || [];
+      const secsMap = { "1H": 3600, "6H": 21600, "24H": 86400, "7D": 604800 };
+      const win = secsMap[tf];
+      if (!win) return pts;
+      const lastEp = Number(pts[pts.length - 1].ts_epoch || (Date.now() / 1000));
+      const cutoff = lastEp - win;
+      const out = pts.filter(p => Number(p.ts_epoch || lastEp) >= cutoff);
+      return out.length ? out : pts.slice(-1);
+    }
+
+    function sliceBySliders(pts, startId, endId, labelId) {
+      if (!pts || !pts.length) {
+        document.getElementById(labelId).textContent = "No points";
+        return [];
+      }
+      const sEl = document.getElementById(startId);
+      const eEl = document.getElementById(endId);
+      let sPct = Number(sEl.value || 0);
+      let ePct = Number(eEl.value || 100);
+      if (sPct > ePct) { sPct = ePct; sEl.value = sPct; }
+      const n = pts.length;
+      const i0 = Math.min(n - 1, Math.floor((sPct / 100) * (n - 1)));
+      const i1 = Math.max(i0, Math.min(n - 1, Math.ceil((ePct / 100) * (n - 1))));
+      const sliced = pts.slice(i0, i1 + 1);
+      document.getElementById(labelId).textContent = `${sliced.length} pts (${sliced[0].ts || ""} → ${sliced[sliced.length - 1].ts || ""})`;
+      return sliced;
+    }
+
+    function setEqTf(tf) {
+      eqTf = tf;
+      document.querySelectorAll("#eqTfBar .tf-btn").forEach(b => b.classList.toggle("active", b.textContent === tf));
+      document.getElementById("eqStartSlider").value = 0;
+      document.getElementById("eqEndSlider").value = 100;
+      drawEqSection();
+    }
+    function onEqSlide() { drawEqSection(); }
+
+    function setTrTf(tf) {
+      trTf = tf;
+      document.querySelectorAll("#trTfBar .tf-btn").forEach(b => b.classList.toggle("active", b.textContent === tf));
+      document.getElementById("trStartSlider").value = 0;
+      document.getElementById("trEndSlider").value = 100;
+      drawTradeSection();
+    }
+    function onTrSlide() { drawTradeSection(); }
 
     function drawLineChart(canvasId, readoutId, pts, valKey, labelFn) {
       const canvas = document.getElementById(canvasId);
       const ctx = canvas.getContext("2d");
       const W = canvas.width, H = canvas.height;
       ctx.clearRect(0, 0, W, H);
-      if (!pts || pts.length < 1) {
-        ctx.fillStyle = "#8b9bb4";
-        ctx.font = "13px sans-serif";
-        ctx.fillText("Waiting for 5-minute data points...", 20, H / 2);
+      if (!pts || !pts.length) {
+        ctx.fillStyle = "#8b9bb4"; ctx.font = "13px sans-serif";
+        ctx.fillText("Waiting for data points...", 24, H / 2);
+        document.getElementById(readoutId).textContent = "Waiting for first data point...";
         return;
       }
+      const padL = 74, padR = 18, padT = 18, padB = 28;
+      const plotW = W - padL - padR, plotH = H - padT - padB;
       const vals = pts.map(p => Number(p[valKey] || 0));
       let minV = Math.min(...vals), maxV = Math.max(...vals);
       if (minV === maxV) { minV -= 100; maxV += 100; }
-      const pad = 34;
-      const toX = i => pad + (pts.length === 1 ? (W - 2 * pad) / 2 : (i / (pts.length - 1)) * (W - 2 * pad));
-      const toY = v => H - pad - ((v - minV) / (maxV - minV)) * (H - 2 * pad);
 
-      ctx.strokeStyle = "#1e293b"; ctx.lineWidth = 1;
+      const toX = i => padL + (pts.length === 1 ? plotW / 2 : (i / (pts.length - 1)) * plotW);
+      const toY = v => padT + plotH - ((v - minV) / (maxV - minV)) * plotH;
+
+      ctx.font = "11px sans-serif";
       for (let g = 0; g <= 4; g++) {
-        const y = pad + (g / 4) * (H - 2 * pad);
-        ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(W - pad, y); ctx.stroke();
+        const y = padT + (g / 4) * plotH;
+        const v = maxV - (g / 4) * (maxV - minV);
+        ctx.strokeStyle = "#1e293b"; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+        ctx.fillStyle = "#8b9bb4"; ctx.textAlign = "right";
+        ctx.fillText(fmtAxisVal(v), padL - 6, y + 4);
       }
-      ctx.strokeStyle = "#10b981"; ctx.lineWidth = 2.5;
+
+      ctx.fillStyle = "#8b9bb4"; ctx.textAlign = "center";
+      const xIndices = pts.length === 1 ? [0] : (pts.length === 2 ? [0, 1] : [0, Math.floor((pts.length - 1) / 2), pts.length - 1]);
+      xIndices.forEach(idx => {
+        const x = toX(idx);
+        const tsLabel = (pts[idx].ts || "") + " IST";
+        ctx.fillText(tsLabel, Math.max(padL + 36, Math.min(W - padR - 36, x)), H - 8);
+      });
+
+      if (minV < 0 && maxV > 0) {
+        const zy = toY(0);
+        ctx.strokeStyle = "#334155"; ctx.setLineDash([4, 4]);
+        ctx.beginPath(); ctx.moveTo(padL, zy); ctx.lineTo(W - padR, zy); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      const lastVal = vals[vals.length - 1];
+      ctx.strokeStyle = (valKey === "equity_inr" || lastVal >= 0) ? "#10b981" : "#ef4444";
+      ctx.lineWidth = 2.5;
       ctx.beginPath();
       pts.forEach((p, i) => {
         const x = toX(i), y = toY(vals[i]);
@@ -287,29 +316,75 @@
       ctx.stroke();
 
       pts.forEach((p, i) => {
-        ctx.fillStyle = "#3b82f6";
-        ctx.beginPath(); ctx.arc(toX(i), toY(vals[i]), 3, 0, Math.PI * 2); ctx.fill();
+        const x = toX(i), y = toY(vals[i]);
+        ctx.fillStyle = (valKey === "equity_inr" || vals[i] >= 0) ? "#10b981" : "#ef4444";
+        ctx.beginPath(); ctx.arc(x, y, pts.length <= 24 ? 3.5 : 2, 0, Math.PI * 2); ctx.fill();
       });
 
-      canvas.onmousemove = (ev) => {
+      let activeIdx = window._chartHoverIdx[canvasId];
+      if (activeIdx === undefined || activeIdx === null || activeIdx >= pts.length) activeIdx = pts.length - 1;
+      const ax = toX(activeIdx), ay = toY(vals[activeIdx]);
+      ctx.strokeStyle = "#f59e0b"; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(ax, padT); ctx.lineTo(ax, padT + plotH); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(padL, ay); ctx.lineTo(W - padR, ay); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = "#f59e0b";
+      ctx.beginPath(); ctx.arc(ax, ay, 5, 0, Math.PI * 2); ctx.fill();
+
+      const tipText = `${pts[activeIdx].ts || ""} IST | ${fmt(vals[activeIdx])}`;
+      ctx.font = "bold 11px sans-serif";
+      const tw = ctx.measureText(tipText).width + 16;
+      const tx = Math.min(W - padR - tw, Math.max(padL, ax - tw / 2));
+      const ty = Math.max(padT + 2, ay - 28);
+      ctx.fillStyle = "rgba(15, 21, 32, 0.92)";
+      ctx.strokeStyle = "#f59e0b"; ctx.lineWidth = 1;
+      ctx.fillRect(tx, ty, tw, 20); ctx.strokeRect(tx, ty, tw, 20);
+      ctx.fillStyle = "#e6edf3"; ctx.textAlign = "left";
+      ctx.fillText(tipText, tx + 8, ty + 14);
+
+      document.getElementById(readoutId).textContent = labelFn(pts[activeIdx]);
+
+      const pickPoint = (clientX) => {
         const rect = canvas.getBoundingClientRect();
-        const mx = (ev.clientX - rect.left) * (W / rect.width);
+        const mx = (clientX - rect.left) * (W / rect.width);
         let best = 0, bestDist = 1e9;
-        pts.forEach((_, i) => {
-          const d = Math.abs(toX(i) - mx);
-          if (d < bestDist) { bestDist = d; best = i; }
-        });
-        document.getElementById(readoutId).textContent = labelFn(pts[best]);
+        pts.forEach((_, i) => { const d = Math.abs(toX(i) - mx); if (d < bestDist) { bestDist = d; best = i; } });
+        window._chartHoverIdx[canvasId] = best;
+        drawLineChart(canvasId, readoutId, pts, valKey, labelFn);
       };
+      canvas.onmousemove = (ev) => pickPoint(ev.clientX);
+      canvas.onclick = (ev) => pickPoint(ev.clientX);
+      canvas.onmouseleave = () => {
+        delete window._chartHoverIdx[canvasId];
+        drawLineChart(canvasId, readoutId, pts, valKey, labelFn);
+      };
+    }
+
+    function drawEqSection() {
+      if (!latestPaper) return;
+      const eqMetric = (document.getElementById("eqMetric") && document.getElementById("eqMetric").value) || "equity_inr";
+      const tfPts = filterByTimeframe(latestPaper.equity_history || [], eqTf);
+      const pts = sliceBySliders(tfPts, "eqStartSlider", "eqEndSlider", "eqRangeLabel");
+      drawLineChart("eqCanvas", "eqReadout", pts, eqMetric, pt => `Time: ${pt.ts} IST | Total Equity: ${fmt(pt.equity_inr)} | Net P&L: ${fmt(pt.net_pnl_inr ?? 0)} | Unrealized MTM: ${fmt(pt.unrealized_inr)}`);
+    }
+
+    function drawTradeSection() {
+      if (!activeTradeGraph) return;
+      const tfPts = filterByTimeframe(activeTradeGraph.history || [], trTf);
+      const pts = sliceBySliders(tfPts, "trStartSlider", "trEndSlider", "trRangeLabel");
+      drawLineChart("tradeCanvas", "tradeReadout", pts, "mtm_inr", p => `Time: ${p.ts} IST | MTM: ${fmt(p.mtm_inr)} ($${p.mtm_usd}) | Delta: $${p.d_price} | Bybit: $${p.b_price}`);
     }
 
     function openTradeGraph(id, isClosed) {
       const list = isClosed ? (latestPaper.closed_trades || []) : (latestPaper.open_positions || []);
       const tr = list.find(x => x.id === id);
       if (!tr) return;
-      document.getElementById("modalTitle").textContent = `${tr.asset} ${tr.expiry} $${tr.strike} ${tr.type} — 5-Min MTM`;
+      activeTradeGraph = tr;
+      document.getElementById("modalTitle").textContent = `${tr.asset} ${tr.expiry} $${tr.strike} ${tr.type} — Full-History MTM`;
+      document.getElementById("trStartSlider").value = 0;
+      document.getElementById("trEndSlider").value = 100;
       document.getElementById("graphModal").style.display = "flex";
-      drawLineChart("tradeCanvas", "tradeReadout", tr.history || [], "mtm_inr", p => `Time: ${p.ts} IST | MTM: ${fmt(p.mtm_inr)} ($${p.mtm_usd}) | Delta: $${p.d_price} | Bybit: $${p.b_price}`);
+      drawTradeSection();
     }
 
     function closeModal() { document.getElementById("graphModal").style.display = "none"; }
@@ -336,8 +411,7 @@
       btn.textContent = algoEnabled ? "Stop Paper Algo (ON)" : "Start Paper Algo (OFF)";
       btn.className = algoEnabled ? "red" : "green";
 
-      if (p.config && !configSyncedOnce) {
-        configSyncedOnce = true;
+      if (p.config) {
         document.getElementById("algoAssets").value = p.config.assets || "ALL";
         document.getElementById("algoMinReturn").value = p.config.min_return_pct ?? 50;
         document.getElementById("algoLiqPct").value = p.config.liquidity_usage_pct ?? 50;
@@ -346,67 +420,49 @@
         document.getElementById("algoMinQty").value = p.config.min_qty ?? 0.01;
         document.getElementById("algoDeltaRate").value = p.config.delta_rate ?? 85;
         document.getElementById("algoSharkRate").value = p.config.shark_rate ?? 102;
-        document.getElementById("algoDeltaFeePct").value = p.config.delta_fee_pct ?? 0.015;
-        document.getElementById("algoDeltaCapPct").value = p.config.delta_cap_pct ?? 10;
-        document.getElementById("algoDeltaGstPct").value = p.config.delta_gst_pct ?? 18;
-        document.getElementById("algoSharkFeePct").value = p.config.shark_fee_pct ?? 0.02;
-        document.getElementById("algoSharkCapPct").value = p.config.shark_cap_pct ?? 12.5;
-        document.getElementById("algoSharkGstPct").value = p.config.shark_gst_pct ?? 0;
-        document.getElementById("algoZeroExp").value = String(p.config.zero_fee_on_expiry !== false);
+        document.getElementById("algoFee").value = p.config.fee_per_leg_usd ?? 1.5;
         document.getElementById("algoMtmMode").value = p.config.mtm_mode || "MARK";
       }
 
-      drawLineChart("eqCanvas", "eqReadout", p.equity_history || [], "equity_inr", pt => `Time: ${pt.ts} IST | Total Equity: ${fmt(pt.equity_inr)} | Unrealized MTM: ${fmt(pt.unrealized_inr)}`);
+      drawEqSection();
 
       const openBody = document.getElementById("openBody");
       if (!p.open_positions || !p.open_positions.length) {
-        openBody.innerHTML = '<tr><td colspan="10" style="color:var(--muted); text-align:center;">No open paper positions. Turn on Paper Algo or send a trade from the Live Scanner page.</td></tr>';
+        openBody.innerHTML = '<tr><td colspan="9" style="color:var(--muted); text-align:center;">No open paper positions. Turn on Paper Algo or send a trade from the Live Scanner page.</td></tr>';
       } else {
-        openBody.innerHTML = p.open_positions.map(pos => {
-          const eFee = pos.entry_fees_inr ?? ((pos.fee_per_leg_usd || 0) * pos.qty * ((pos.delta_rate || 85) + (pos.shark_rate || 102)));
-          return `
+        openBody.innerHTML = p.open_positions.map(pos => `
           <tr>
             <td><strong>${pos.asset} ${pos.expiry} $${pos.strike} ${pos.type}</strong></td>
             <td>${pos.qty}</td>
             <td>$${pos.entry_buy_usd} / $${pos.entry_sell_usd}</td>
             <td>$${pos.cur_d_price} / $${pos.cur_b_price}</td>
-            <td>${fmt(eFee)}</td>
-            <td class="${pos.expected_profit_inr >= 0 ? 'pos' : 'neg'}">${fmt(pos.expected_profit_inr)}</td>
+            <td>${fmt(pos.expected_profit_inr)}</td>
             <td class="${pos.mtm_inr >= 0 ? 'pos' : 'neg'}">${fmt(pos.mtm_inr)}</td>
             <td>${pos.source_mode}</td>
             <td>${pos.opened_at}</td>
-            <td style="white-space:nowrap;">
-              <button class="secondary" onclick="openCalcModal('${pos.id}', false)">🧮 Calc</button>
+            <td>
               <button class="secondary" onclick="openTradeGraph('${pos.id}', false)">📈 Graph</button>
               <button class="red" onclick="closePaper('${pos.id}')">Close</button>
             </td>
-          </tr>`;
-        }).join("");
+          </tr>`).join("");
       }
 
       const closedBody = document.getElementById("closedBody");
       if (!p.closed_trades || !p.closed_trades.length) {
-        closedBody.innerHTML = '<tr><td colspan="10" style="color:var(--muted); text-align:center;">No closed paper trades yet.</td></tr>';
+        closedBody.innerHTML = '<tr><td colspan="9" style="color:var(--muted); text-align:center;">No closed paper trades yet.</td></tr>';
       } else {
-        closedBody.innerHTML = p.closed_trades.map(t => {
-          const tFee = t.total_fees_inr ?? t.entry_fees_inr ?? 0;
-          return `
+        closedBody.innerHTML = p.closed_trades.map(t => `
           <tr>
             <td><strong>${t.asset} ${t.expiry} $${t.strike} ${t.type}</strong></td>
             <td>${t.qty}</td>
             <td>$${t.entry_buy_usd} / $${t.entry_sell_usd}</td>
             <td>$${t.exit_d_usd} / $${t.exit_b_usd}</td>
-            <td>${fmt(tFee)}</td>
             <td class="${t.realized_inr >= 0 ? 'pos' : 'neg'}">${fmt(t.realized_inr)}</td>
             <td>${t.close_reason}</td>
             <td>${t.opened_at}</td>
             <td>${t.closed_at}</td>
-            <td style="white-space:nowrap;">
-              <button class="secondary" onclick="openCalcModal('${t.id}', true)">🧮 Calc</button>
-              <button class="secondary" onclick="openTradeGraph('${t.id}', true)">📈 Graph</button>
-            </td>
-          </tr>`;
-        }).join("");
+            <td><button class="secondary" onclick="openTradeGraph('${t.id}', true)">📈 Graph</button></td>
+          </tr>`).join("");
       }
     }
 
@@ -451,13 +507,7 @@
         min_qty: parseFloat(document.getElementById("algoMinQty").value) || 0.01,
         delta_rate: parseFloat(document.getElementById("algoDeltaRate").value) || 85,
         shark_rate: parseFloat(document.getElementById("algoSharkRate").value) || 102,
-        delta_fee_pct: parseFloat(document.getElementById("algoDeltaFeePct").value) || 0.015,
-        delta_cap_pct: parseFloat(document.getElementById("algoDeltaCapPct").value) || 10,
-        delta_gst_pct: parseFloat(document.getElementById("algoDeltaGstPct").value) || 0,
-        shark_fee_pct: parseFloat(document.getElementById("algoSharkFeePct").value) || 0.02,
-        shark_cap_pct: parseFloat(document.getElementById("algoSharkCapPct").value) || 12.5,
-        shark_gst_pct: parseFloat(document.getElementById("algoSharkGstPct").value) || 0,
-        zero_fee_on_expiry: document.getElementById("algoZeroExp").value === "true",
+        fee_per_leg_usd: parseFloat(document.getElementById("algoFee").value) || 1.5,
         mtm_mode: document.getElementById("algoMtmMode").value || "MARK",
       };
       const res = await fetch("/api/paper/config", {
