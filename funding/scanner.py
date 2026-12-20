@@ -147,15 +147,17 @@ def fetch_delta_perpetuals(delta_specs: Dict[str, Dict[str, Any]], timeout: floa
         quotes = item.get("quotes") or {}
         bid = safe_float(quotes.get("best_bid"))
         ask = safe_float(quotes.get("best_ask"))
+        bid_sz = safe_float(quotes.get("bid_size"))
+        ask_sz = safe_float(quotes.get("ask_size"))
         mark = safe_float(item.get("mark_price"))
-        # Delta funding_rate is returned in % (e.g. 0.01 means 0.01%) or decimal depending on endpoint;
-        # Delta /v2/tickers returns percentage (e.g. "0.0100" = 0.01%, "-0.25" = -0.25%)
         fr_raw = safe_float(item.get("funding_rate"))
-        # Sanity normalize: if abs(fr_raw) < 0.005 on typical rates it could be decimal, but Delta v2 is %
-        # Delta v2/tickers funding_rate is already in % (0.01 = 0.01%). Keep as %:
         fr_pct = fr_raw
-        iv_hr = (delta_specs.get(sym) or {}).get("interval_hr", 8)
+        spec = delta_specs.get(sym) or {}
+        iv_hr = spec.get("interval_hr", 8)
+        c_val = safe_float(spec.get("contract_value"), 1.0)
         vol_usd = safe_float(item.get("turnover_usd")) or (safe_float(item.get("volume")) * mark)
+        bid_sz_usd = bid_sz * c_val * bid if (bid_sz > 0 and bid > 0) else 0.0
+        ask_sz_usd = ask_sz * c_val * ask if (ask_sz > 0 and ask > 0) else 0.0
 
         parsed[base] = {
             "symbol": sym,
@@ -163,6 +165,8 @@ def fetch_delta_perpetuals(delta_specs: Dict[str, Dict[str, Any]], timeout: floa
             "mult": mult,
             "bid": bid / mult if mult > 1 else bid,
             "ask": ask / mult if mult > 1 else ask,
+            "bid_size_usd": round(bid_sz_usd, 2),
+            "ask_size_usd": round(ask_sz_usd, 2),
             "mark": mark / mult if mult > 1 else mark,
             "funding_pct": fr_pct,
             "interval_hr": iv_hr,
@@ -185,6 +189,8 @@ def fetch_bybit_perpetuals(bybit_specs: Dict[str, Dict[str, Any]], timeout: floa
         base, mult = normalize_base_symbol(raw_base)
         bid = safe_float(item.get("bid1Price"))
         ask = safe_float(item.get("ask1Price"))
+        bid_sz = safe_float(item.get("bid1Size"))
+        ask_sz = safe_float(item.get("ask1Size"))
         mark = safe_float(item.get("markPrice"))
         # Bybit v5 fundingRate is a decimal (e.g. "0.0001" = 0.01%) -> multiply by 100 for %
         fr_pct = safe_float(item.get("fundingRate")) * 100.0
@@ -192,6 +198,8 @@ def fetch_bybit_perpetuals(bybit_specs: Dict[str, Dict[str, Any]], timeout: floa
         iv_hr = int(max(1, iv_hr))
         next_ms = safe_float(item.get("nextFundingTime"))
         vol_usd = safe_float(item.get("turnover24h"))
+        bid_sz_usd = bid_sz * bid if (bid_sz > 0 and bid > 0) else 0.0
+        ask_sz_usd = ask_sz * ask if (ask_sz > 0 and ask > 0) else 0.0
 
         parsed[base] = {
             "symbol": sym,
@@ -199,6 +207,8 @@ def fetch_bybit_perpetuals(bybit_specs: Dict[str, Dict[str, Any]], timeout: floa
             "mult": mult,
             "bid": bid / mult if mult > 1 else bid,
             "ask": ask / mult if mult > 1 else ask,
+            "bid_size_usd": round(bid_sz_usd, 2),
+            "ask_size_usd": round(ask_sz_usd, 2),
             "mark": mark / mult if mult > 1 else mark,
             "funding_pct": fr_pct,
             "interval_hr": iv_hr,
@@ -269,6 +279,17 @@ def compute_funding_rows(
             breakeven_hrs = 9999.0
 
         next_sec = min(d["next_sec"], b["next_sec"])
+        book_sizes = [
+            safe_float(d.get("bid_size_usd")),
+            safe_float(d.get("ask_size_usd")),
+            safe_float(b.get("bid_size_usd")),
+            safe_float(b.get("ask_size_usd")),
+        ]
+        pos_sizes = [x for x in book_sizes if x > 0]
+        book_liq_usd = min(pos_sizes) if pos_sizes else 0.0
+        d_slip = ((d["ask"] - d["bid"]) / d["bid"]) * 100.0 if d["bid"] > 0 else 0.0
+        b_slip = ((b["ask"] - b["bid"]) / b["bid"]) * 100.0 if b["bid"] > 0 else 0.0
+        max_spread_slip_pct = max(0.0, d_slip, b_slip)
 
         rows.append({
             "coin": coin,
@@ -302,6 +323,8 @@ def compute_funding_rows(
             "next_sec": next_sec,
             "countdown": format_countdown(next_sec),
             "min_vol_24h": round(min_vol, 0),
+            "book_liq_usd": round(book_liq_usd, 2),
+            "max_spread_slip_pct": round(max_spread_slip_pct, 4),
         })
 
     rows.sort(key=lambda r: r["net_8h"], reverse=True)

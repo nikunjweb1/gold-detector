@@ -157,14 +157,35 @@ def run_tests() -> None:
     assert FUNDING_PAPER_ENGINE.snapshot()["starting_capital_inr"] == 1500000.0
     FUNDING_PAPER_ENGINE.update_config({"strategies": {"SNIPER": {"enabled": False}}})
     assert FUNDING_PAPER_ENGINE.snapshot()["strategies"]["SNIPER"]["enabled"] is False
-    opened = FUNDING_PAPER_ENGINE.open_manual(f_rows[0], strategy_key="LONG_TERM_CARRY", leverage=3.0, alloc_pct=10.0)
+    # Check fresh reset defaults: SNIPER + FAST_COMPOUND ON, others OFF
+    FUNDING_PAPER_ENGINE.reset(1000000.0)
+    strats_def = FUNDING_PAPER_ENGINE.snapshot()["strategies"]
+    assert strats_def["SNIPER"]["enabled"] is True and strats_def["FAST_COMPOUND"]["enabled"] is True
+    assert strats_def["LONG_TERM_CARRY"]["enabled"] is False and strats_def["BASIS_ADJUSTED"]["enabled"] is False
+    assert strats_def["SNIPER"]["fee_mode"] == "MAKER"
+
+    # Liquidity-capped + Limit (MAKER) order simulation check
+    row_liq = dict(f_rows[0])
+    row_liq["book_liq_usd"] = 4000.0  # 50% cap => max $2,000 notional
+    opened = FUNDING_PAPER_ENGINE.open_manual(row_liq, strategy_key="SNIPER", leverage=5.0, alloc_pct=20.0)
     assert opened is not None
-    assert opened["strategy_name"] == "Long-Term Carry"
+    assert opened["order_type"] == "LIMIT (MAKER)"
+    assert opened["notional_usd"] <= 2000.0
+    assert abs(opened["entry_long_price"] - row_liq["long_bid"]) < 1e-9
+    assert abs(opened["entry_short_price"] - row_liq["short_ask"]) < 1e-9
     assert opened["long_rate"] == 85.0 and opened["short_rate"] == 102.0
     assert opened["notional_short_inr"] > opened["notional_long_inr"]
     assert "min_liq_dist_pct" in opened and "settlement_log" in opened
     assert len(FUNDING_PAPER_ENGINE.snapshot()["equity_history"]) >= 1
     assert "ts_epoch" in FUNDING_PAPER_ENGINE.snapshot()["equity_history"][0]
+    r_rst = client.post("/api/funding/reset", json={"starting_capital_inr": 1000000})
+    assert r_rst.status_code == 200
+    rst_p = r_rst.json()["paper"]
+    assert rst_p["starting_capital_inr"] == 1000000.0
+    assert rst_p["delta_cash_inr"] == 500000.0
+    assert rst_p["bybit_cash_inr"] == 500000.0
+    assert len(rst_p["open_positions"]) == 0
+    assert len(rst_p["closed_trades"]) == 0
     assert "ts_epoch" in PAPER_ENGINE.snapshot()["equity_history"][0]
 
     # 6. Live Vault PIN & Kill Switch

@@ -33,7 +33,7 @@ DEFAULT_STRATEGIES: Dict[str, Dict[str, Any]] = {
     "SNIPER": {
         "name": "Sniper (Quick Exit)",
         "enabled": True,
-        "description": "Enters 5s–300s before funding settlement on extreme spreads, collects payout, and exits right after.",
+        "description": "Enters 5s–300s before funding settlement on extreme spreads using limit orders, collects payout, and exits right after.",
         "risk_note": "High leverage amplifies basis/slippage risk on exit. Keep leverage ≤ 8x on altcoins.",
         "min_spread_8h": 0.50,
         "leverage": 5.0,
@@ -41,11 +41,11 @@ DEFAULT_STRATEGIES: Dict[str, Dict[str, Any]] = {
         "alloc_pct": 15.0,
         "entry_window_sec": 300,
         "min_vol_usd": 1000000.0,
-        "fee_mode": "TAKER",
+        "fee_mode": "MAKER",
     },
     "LONG_TERM_CARRY": {
         "name": "Long-Term Carry",
-        "enabled": True,
+        "enabled": False,
         "description": "Holds steady positive funding spreads across multiple 8h settlements to minimize entry/exit fees.",
         "risk_note": "Moderate 3x leverage protects against sudden 20%+ overnight pumps.",
         "min_spread_8h": 0.03,
@@ -58,7 +58,7 @@ DEFAULT_STRATEGIES: Dict[str, Dict[str, Any]] = {
     },
     "BASIS_ADJUSTED": {
         "name": "Basis-Adjusted Entry",
-        "enabled": True,
+        "enabled": False,
         "description": "Requires both positive funding spread and favorable entry price basis (Short Bid > Long Ask) so Day-0 price edge pays fees.",
         "risk_note": "Avoids negative basis drag on volatile pairs.",
         "min_spread_8h": 0.04,
@@ -132,6 +132,8 @@ class FundingPaperEngine:
             "bybit_rate": 102.0,
             "flip_exit_enabled": True,
             "liq_guard_pct": 75.0,
+            "book_liq_usage_pct": 50.0,
+            "max_spread_slip_pct": 0.25,
         }
 
     def _migrate_trade_fields(self, tr: Dict[str, Any]) -> Dict[str, Any]:
@@ -259,7 +261,7 @@ class FundingPaperEngine:
         with self.lock:
             if "algo_enabled" in updates:
                 self.algo_enabled = bool(updates["algo_enabled"])
-            for k in ("delta_rate", "bybit_rate", "liq_guard_pct"):
+            for k in ("delta_rate", "bybit_rate", "liq_guard_pct", "book_liq_usage_pct", "max_spread_slip_pct"):
                 if k in updates and updates[k] is not None:
                     self.config[k] = float(updates[k])
             if "flip_exit_enabled" in updates:
@@ -328,11 +330,29 @@ class FundingPaperEngine:
         notional_delta_usd = (margin_per_leg_inr * lev) / d_rate
         notional_bybit_usd = (margin_per_leg_inr * lev) / b_rate
         notional_usd = round(min(notional_delta_usd, notional_bybit_usd), 2)
+
+        # Liquidity-aware cap to avoid orderbook slippage
+        book_liq_usd = safe_float(row.get("book_liq_usd"), 0.0)
+        liq_usage_pct = max(5.0, min(100.0, safe_float(self.config.get("book_liq_usage_pct"), 50.0)))
+        if book_liq_usd > 0:
+            max_liq_notional = round(book_liq_usd * (liq_usage_pct / 100.0), 2)
+            if max_liq_notional < notional_usd:
+                notional_usd = max_liq_notional
+                margin_per_leg_inr = round((notional_usd * max(d_rate, b_rate)) / lev, 2)
+                if margin_per_leg_inr < 500.0 or notional_usd <= 0:
+                    return None
+
         notional_long_inr = round(notional_usd * long_rate, 2)
         notional_short_inr = round(notional_usd * short_rate, 2)
         notional_inr = round((notional_long_inr + notional_short_inr) / 2.0, 2)
 
         fmode = fee_mode.upper()
+        if fmode == "MAKER" and safe_float(row.get("long_bid")) > 0 and safe_float(row.get("short_ask")) > 0:
+            entry_long_p = safe_float(row.get("long_bid"))
+            entry_short_p = safe_float(row.get("short_ask"))
+        else:
+            entry_long_p = safe_float(row.get("long_ask"))
+            entry_short_p = safe_float(row.get("short_bid"))
         long_fee_pct = _leg_fee_pct(long_ex, fmode)
         short_fee_pct = _leg_fee_pct(short_ex, fmode)
         entry_fee_long_inr = round(notional_long_inr * (long_fee_pct / 100.0), 2)
@@ -356,6 +376,8 @@ class FundingPaperEngine:
             "short_symbol": row["short_symbol"],
             "leverage": lev,
             "fee_mode": fmode,
+            "order_type": "LIMIT (MAKER)" if fmode == "MAKER" else "MARKET (TAKER)",
+            "book_liq_usd": round(book_liq_usd, 2),
             "delta_rate": d_rate,
             "bybit_rate": b_rate,
             "long_rate": long_rate,
@@ -369,10 +391,10 @@ class FundingPaperEngine:
             "notional_inr": notional_inr,
             "notional_long_inr": notional_long_inr,
             "notional_short_inr": notional_short_inr,
-            "entry_long_price": row["long_ask"],
-            "entry_short_price": row["short_bid"],
-            "cur_long_price": row["long_ask"],
-            "cur_short_price": row["short_bid"],
+            "entry_long_price": entry_long_p,
+            "entry_short_price": entry_short_p,
+            "cur_long_price": entry_long_p,
+            "cur_short_price": entry_short_p,
             "entry_spread_8h": row["net_8h"],
             "cur_spread_8h": row["net_8h"],
             "entry_basis_pct": row["basis_pct"],
@@ -612,6 +634,9 @@ class FundingPaperEngine:
                         if r["coin"] in open_coins:
                             continue
                         if r["min_vol_24h"] < float(strat.get("min_vol_usd", 0)):
+                            continue
+                        max_slip = float(self.config.get("max_spread_slip_pct", 0.25))
+                        if safe_float(r.get("max_spread_slip_pct"), 0.0) > max_slip:
                             continue
                         if r["net_8h"] < float(strat.get("min_spread_8h", 0.05)):
                             continue

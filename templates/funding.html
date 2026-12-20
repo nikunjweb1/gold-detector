@@ -125,7 +125,7 @@
             <tr>
               <th>Speed</th><th>Coin</th><th>Strategy Direction</th>
               <th>Delta Rate</th><th>Bybit Rate</th><th>Net 8h %</th><th>APR %</th>
-              <th>Basis %</th><th>Breakeven</th><th>Countdown</th><th>24h Vol</th><th>Action</th>
+              <th>Basis %</th><th>Breakeven</th><th>Countdown</th><th>Book Liq</th><th>24h Vol</th><th>Action</th>
             </tr>
           </thead>
           <tbody id="fScanBody"></tbody>
@@ -199,9 +199,10 @@
             <td class="${r.basis_pct >= 0 ? 'pos' : 'neg'}">${r.basis_pct}%</td>
             <td>${r.breakeven_hrs}h</td>
             <td>${r.countdown}</td>
+            <td>${r.book_liq_usd > 0 ? "$" + Number(r.book_liq_usd).toLocaleString() : "—"}</td>
             <td>$${Number(r.min_vol_24h || 0).toLocaleString()}</td>
             <td><button class="green" onclick="openManualFunding(${idx})">Paper Trade</button></td>
-          </tr>`).join("") : `<tr><td colspan="12" style="text-align:center; color:var(--muted);">No matching Delta/Bybit perpetuals above ${minSp}% 8h spread.</td></tr>`;
+          </tr>`).join("") : `<tr><td colspan="13" style="text-align:center; color:var(--muted);">No matching Delta/Bybit perpetuals above ${minSp}% 8h spread.</td></tr>`;
       } catch (e) {}
     }
 

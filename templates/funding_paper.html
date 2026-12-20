@@ -81,13 +81,15 @@
           <button id="toggleFundingAlgoBtn" class="green">Start Funding Algo (OFF)</button>
           <div><label>Delta ₹/$</label><input type="number" id="fDeltaRate" value="85" style="width:68px;" /></div>
           <div><label>Bybit ₹/$</label><input type="number" id="fBybitRate" value="102" style="width:68px;" /></div>
-          <button class="secondary" onclick="saveFundingGlobal()">Save FX Settings</button>
+          <div><label>Book Liq %</label><input type="number" id="fBookLiqPct" value="50" step="5" min="5" max="100" style="width:64px;" /></div>
+          <div><label>Max Slip %</label><input type="number" id="fMaxSlipPct" value="0.25" step="0.05" min="0.05" max="2" style="width:68px;" /></div>
+          <button class="secondary" onclick="saveFundingGlobal()">Save Settings</button>
           <a href="/funding" style="text-decoration:none;"><button class="secondary">← Back to Funding Scanner</button></a>
         </div>
 
         <div class="controls">
           <button class="secondary" onclick="window.location.href='/api/funding/export'">Export CSV</button>
-          <button class="red" onclick="resetFunding()">Reset ₹10L</button>
+          <button id="resetFundingBtn" class="red" onclick="resetFunding()">Reset ₹10L</button>
         </div>
       </div>
 
@@ -443,6 +445,39 @@
       ).join("");
     }
 
+    async function toggleStrategy(key, enabled) {
+      const res = await fetch("/api/funding/config", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({strategies: {[key]: {enabled: !!enabled}}})
+      });
+      const data = await res.json();
+      document.getElementById("stratGrid").dataset.loaded = "0";
+      renderFundingPaper(data.paper);
+    }
+
+    async function saveStrategy(key) {
+      const payload = {
+        strategies: {
+          [key]: {
+            min_spread_8h: parseFloat(document.getElementById(`st_${key}_spread`).value) || 0.03,
+            leverage: parseFloat(document.getElementById(`st_${key}_lev`).value) || 3,
+            max_trades: parseInt(document.getElementById(`st_${key}_max`).value, 10) || 2,
+            alloc_pct: parseFloat(document.getElementById(`st_${key}_alloc`).value) || 15,
+            fee_mode: document.getElementById(`st_${key}_fee`).value || "MAKER",
+          }
+        }
+      };
+      const res = await fetch("/api/funding/config", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      document.getElementById("stratGrid").dataset.loaded = "0";
+      renderFundingPaper(data.paper);
+    }
+
     function renderStrategies(strats) {
       const grid = document.getElementById("stratGrid");
       if (grid.dataset.loaded === "1" && grid.contains(document.activeElement)) return;
@@ -481,6 +516,10 @@
         const brEl = document.getElementById("fBybitRate");
         if (drEl && document.activeElement !== drEl) drEl.value = p.config.delta_rate ?? 85;
         if (brEl && document.activeElement !== brEl) brEl.value = p.config.bybit_rate ?? 102;
+        const blEl = document.getElementById("fBookLiqPct");
+        const msEl = document.getElementById("fMaxSlipPct");
+        if (blEl && document.activeElement !== blEl) blEl.value = p.config.book_liq_usage_pct ?? 50;
+        if (msEl && document.activeElement !== msEl) msEl.value = p.config.max_spread_slip_pct ?? 0.25;
       }
       document.getElementById("fEquity").textContent = fmt(p.total_equity_inr);
       document.getElementById("fDeltaCash").textContent = fmt(p.delta_cash_inr);
@@ -596,7 +635,9 @@
 
       document.getElementById("fCalcBody").innerHTML = `
         <div class="calc-box">
-          <div class="calc-title">1. Capital & Position Sizing (Exact Exchange FX)</div>
+          <div class="calc-title">1. Capital, Order Type & Liquidity Cap (Exact Exchange FX)</div>
+          <div class="calc-line"><span>Order Execution Mode</span><strong>${tr.order_type || (tr.fee_mode === "MAKER" ? "LIMIT (MAKER)" : "MARKET (TAKER)")}</strong></div>
+          <div class="calc-line"><span>Top-of-Book Liquidity</span><strong>${tr.book_liq_usd > 0 ? "$" + Number(tr.book_liq_usd).toLocaleString() : "Uncapped"}</strong></div>
           <div class="calc-line"><span>Margin Locked (Delta + Bybit)</span><strong>${fmt(tr.margin_delta_inr)} + ${fmt(tr.margin_bybit_inr)} = ${fmt(tr.margin_total_inr)}</strong></div>
           <div class="calc-line"><span>Notional Position Size (USD)</span><strong>$${Number(tr.notional_usd || 0).toLocaleString()} / leg</strong></div>
           <div class="calc-line"><span>Long Leg (${tr.long_ex} @ ₹${tr.long_rate || 85}/$)</span><strong>${fmt(tr.notional_long_inr)}</strong></div>
@@ -636,10 +677,16 @@
     }
     function closeFCalc() { document.getElementById("fCalcModal").style.display = "none"; }
 
+    let fundingStateSeq = 0;
+    let resetArmedUntil = 0;
+    let resetArmedTimer = null;
+
     async function fetchFundingPaperTick() {
+      const seqAtStart = fundingStateSeq;
       try {
         const res = await fetch("/api/funding/tick?top_n=10&bg_interval=5&min_spread=0&fee_mode=MAKER");
         const data = await res.json();
+        if (seqAtStart !== fundingStateSeq) return; // Ignore stale tick if reset/config happened mid-flight
         const scan = data.scan || {};
         document.getElementById("lastUpdate").textContent = "Updated: " + (scan.timestamp || "");
         const wBox = document.getElementById("warnBox");
@@ -678,6 +725,8 @@
         body: JSON.stringify({
           delta_rate: parseFloat(document.getElementById("fDeltaRate").value) || 85,
           bybit_rate: parseFloat(document.getElementById("fBybitRate").value) || 102,
+          book_liq_usage_pct: parseFloat(document.getElementById("fBookLiqPct").value) || 50,
+          max_spread_slip_pct: parseFloat(document.getElementById("fMaxSlipPct").value) || 0.25,
         })
       });
       const data = await res.json();
@@ -685,15 +734,43 @@
     }
 
     async function resetFunding() {
-      if (!confirm("Reset Funding Paper Account back to ₹10,00,000?")) return;
-      const res = await fetch("/api/funding/reset", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({starting_capital_inr: 1000000})
-      });
-      const data = await res.json();
-      document.getElementById("stratGrid").dataset.loaded = "0";
-      renderFundingPaper(data.paper);
+      const btn = document.getElementById("resetFundingBtn");
+      const now = Date.now();
+      if (now > resetArmedUntil) {
+        resetArmedUntil = now + 4500;
+        if (btn) btn.textContent = "Confirm Reset?";
+        if (resetArmedTimer) clearTimeout(resetArmedTimer);
+        resetArmedTimer = setTimeout(() => {
+          resetArmedUntil = 0;
+          if (btn && btn.textContent === "Confirm Reset?") btn.textContent = "Reset ₹10L";
+        }, 4500);
+        return;
+      }
+      resetArmedUntil = 0;
+      if (resetArmedTimer) { clearTimeout(resetArmedTimer); resetArmedTimer = null; }
+      if (btn) { btn.disabled = true; btn.textContent = "Resetting..."; }
+      fundingStateSeq += 1;
+      try {
+        const res = await fetch("/api/funding/reset", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({starting_capital_inr: 1000000})
+        });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+        eqStartPct = 0; eqEndPct = 100;
+        const s1 = document.getElementById("eqStartSlider");
+        const s2 = document.getElementById("eqEndSlider");
+        if (s1) s1.value = 0;
+        if (s2) s2.value = 100;
+        document.getElementById("stratGrid").dataset.loaded = "0";
+        renderFundingPaper(data.paper);
+        if (btn) btn.textContent = "Reset Done ✓";
+        setTimeout(() => { if (btn) { btn.disabled = false; btn.textContent = "Reset ₹10L"; } }, 1500);
+      } catch (e) {
+        if (btn) { btn.disabled = false; btn.textContent = "Reset Failed"; }
+        setTimeout(() => { if (btn) btn.textContent = "Reset ₹10L"; }, 2000);
+      }
     }
 
     document.getElementById("toggleFundingAlgoBtn").addEventListener("click", async () => {
