@@ -432,6 +432,54 @@ def compute_naked_short_margin_usd(
     }
 
 
+def compute_portfolio_hedged_margin_usd(
+    asset: str,
+    opt_code: str,
+    short_strike: float,
+    wing_strike: float,
+    spot_usd: float,
+    sell_price_usd: float,
+    wing_ask_usd: float,
+    qty: float,
+    naked_unit_im_usd: float,
+) -> float:
+    """
+    Portfolio Margin model for a same-exchange hedged credit spread (Short + OTM Long Wing):
+    1. Runs ±15% spot stress-test scenarios (BTC/ETH) or ±10% (XAUT) on the combined spread.
+    2. Applies Portfolio Margin hedged floor (2% of Spot for BTC/ETH, 3% for XAUT) instead of
+       the full naked Cross Margin floor (5% / 10%).
+    3. Caps total margin at the exact spread width minus net credit (|Wing - Short| - Credit).
+    """
+    q = max(0.0, float(qty))
+    sp = max(0.0, float(spot_usd))
+    net_credit_unit = max(0.0, float(sell_price_usd) - float(wing_ask_usd))
+    spread_cap_unit = max(0.0, abs(wing_strike - short_strike) - net_credit_unit)
+
+    if sp <= 0:
+        return round(min(naked_unit_im_usd, spread_cap_unit) * q, 2)
+
+    shock_max = 0.15 if asset.upper() in ("BTC", "ETH") else 0.10
+    shocks = (-shock_max, -shock_max * 0.66, -shock_max * 0.33, 0.0, shock_max * 0.33, shock_max * 0.66, shock_max)
+    max_stress_loss = 0.0
+    for pct in shocks:
+        s_shock = sp * (1.0 + pct)
+        if opt_code == "C":
+            short_intr = max(0.0, s_shock - short_strike)
+            wing_intr = max(0.0, s_shock - wing_strike)
+        else:
+            short_intr = max(0.0, short_strike - s_shock)
+            wing_intr = max(0.0, wing_strike - s_shock)
+        loss = max(0.0, (short_intr - wing_intr) - net_credit_unit)
+        if loss > max_stress_loss:
+            max_stress_loss = loss
+
+    pm_floor_pct = 0.02 if asset.upper() in ("BTC", "ETH") else 0.03
+    pm_floor_unit = pm_floor_pct * sp
+    raw_pm_unit = max(max_stress_loss, pm_floor_unit) + float(sell_price_usd)
+    hedged_unit = min(naked_unit_im_usd, spread_cap_unit, raw_pm_unit) if spread_cap_unit > 0 else min(naked_unit_im_usd, raw_pm_unit)
+    return round(hedged_unit * q, 2)
+
+
 def find_best_sell_wing(
     sell_map: Dict[Tuple[str, str, str, float], Dict[str, Any]],
     asset: str,
@@ -441,6 +489,8 @@ def find_best_sell_wing(
     qty: float,
     spot_usd: float,
     sell_rate: float,
+    sell_price_usd: float,
+    naked_unit_im_usd: float,
     buy_total_inr: float,
     sell_net_inr: float,
     naked_net_profit_inr: float,
@@ -483,9 +533,18 @@ def find_best_sell_wing(
         if hedged_net_inr <= 0:
             continue
 
-        spread_width_usd = abs(w_strike - short_strike)
-        spread_margin_inr = max(0.0, (spread_width_usd * qty * sell_rate) - sell_net_inr)
-        hedged_margin_inr = min(naked_short_margin_inr, spread_margin_inr)
+        hedged_im_usd = compute_portfolio_hedged_margin_usd(
+            asset=asset,
+            opt_code=opt_code,
+            short_strike=short_strike,
+            wing_strike=w_strike,
+            spot_usd=spot_usd,
+            sell_price_usd=sell_price_usd,
+            wing_ask_usd=w_ask,
+            qty=qty,
+            naked_unit_im_usd=naked_unit_im_usd,
+        )
+        hedged_margin_inr = round(min(naked_short_margin_inr, hedged_im_usd * sell_rate), 2)
         hedged_deployed_inr = buy_total_inr + wing_cost_inr + hedged_margin_inr
         if hedged_deployed_inr <= 0:
             continue
@@ -612,6 +671,8 @@ def compute_arbitrage_rows(
             qty=eval_qty,
             spot_usd=spot_val,
             sell_rate=sell_rate,
+            sell_price_usd=sell_price,
+            naked_unit_im_usd=naked_margin["unit_im_usd"],
             buy_total_inr=bd["buy_total_inr"],
             sell_net_inr=bd["sell_net_inr"],
             naked_net_profit_inr=naked_net_profit_inr,

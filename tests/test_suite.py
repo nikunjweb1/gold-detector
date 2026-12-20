@@ -150,6 +150,17 @@ def run_tests() -> None:
     # Delta -0.02%/1h => -0.16%/8h; Bybit +0.04%/8h => net 8h spread = 0.20%
     assert abs(f_rows[0]["net_8h"] - 0.20) < 1e-4
 
+    # 4b. Portfolio Margin hedged reduction even for far-OTM wing (ETH $2600 C + $4800 C)
+    d_eth = {("ETH", "C", near_exp, 2600.0): {"symbol": "C-ETH-2600", "bid": 0.08, "ask": 0.10, "bid_size": 1000.0, "ask_size": 1000.0, "mark": 0.09, "spot": 2000.0}}
+    b_eth = {
+        ("ETH", "C", near_exp, 2600.0): {"symbol": "ETH-2600-C", "bid": 0.38, "ask": 0.45, "bid_size": 10.0, "ask_size": 10.0, "mark": 0.40, "spot": 2000.0},
+        ("ETH", "C", near_exp, 4800.0): {"symbol": "ETH-4800-C", "bid": 0.10, "ask": 0.18, "bid_size": 20.0, "ask_size": 20.0, "mark": 0.14, "spot": 2000.0},
+    }
+    pm_rows = compute_arbitrage_rows(d_eth, b_eth, min_return_pct=50.0)
+    assert len(pm_rows) == 1
+    assert pm_rows[0]["hedge_available"] is True
+    assert pm_rows[0]["hedged_short_margin_inr"] < pm_rows[0]["naked_short_margin_inr"]
+
     # 5. Funding Paper Engine (₹10L + Add Money + Strategy Toggles + Manual Trade)
     FUNDING_PAPER_ENGINE.reset(1000000.0)
     assert FUNDING_PAPER_ENGINE.snapshot()["starting_capital_inr"] == 1000000.0
