@@ -24,7 +24,7 @@ from funding.scanner import compute_funding_rows, normalize_base_symbol
 from live_vault import LIVE_VAULT
 from main import app
 from options.paper_engine import PAPER_ENGINE
-from options.scanner import ROISessionTracker, compute_arbitrage_rows, compute_real_option_leg_fee, compute_trade_breakdown
+from options.scanner import ROISessionTracker, _normalize_delta_margin_factor, compute_arbitrage_rows, compute_naked_short_margin_usd, compute_real_option_leg_fee, compute_trade_breakdown
 
 
 def run_tests() -> None:
@@ -47,9 +47,24 @@ def run_tests() -> None:
     bybit_map = {
         ("BTC", "C", "2026-12-30", 90000.0): {"symbol": "BTC-30DEC26-90000-C", "bid": 160.0, "ask": 170.0, "bid_size": 1.0, "ask_size": 1.0, "mark": 162.0, "spot": 90000.0}
     }
+    # Add a protective OTM wing on Bybit (sell side) to verify auto-wing selection & Capital ROI
+    bybit_map[("BTC", "C", "2026-12-30", 92000.0)] = {
+        "symbol": "BTC-30DEC26-92000-C", "bid": 15.0, "ask": 20.0, "bid_size": 2.0, "ask_size": 2.0, "mark": 17.0, "spot": 90000.0
+    }
+    assert _normalize_delta_margin_factor("10") == 0.10
+    assert _normalize_delta_margin_factor("0.12") == 0.12
+    nm = compute_naked_short_margin_usd("BTC", "CALL", 90000.0, 90000.0, 160.0, 0.5, "CoinSwitch / Bybit")
+    assert nm["margin_source"] == "EXCHANGE_FORMULA"
+    assert abs(nm["total_im_usd"] - ((9000.0 + 160.0) * 0.5)) < 1e-2
+
     opt_rows = compute_arbitrage_rows(delta_map, bybit_map, min_return_pct=50.0)
     assert len(opt_rows) == 1
-    assert opt_rows[0]["return_pct"] == 60.0
+    assert opt_rows[0]["return_pct"] == 60.0  # Existing Spread ROI unchanged
+    assert opt_rows[0]["naked_cap_roi_pct"] > 0
+    assert opt_rows[0]["hedge_available"] is True
+    assert opt_rows[0]["hedge_wing_strike"] == 92000.0
+    assert opt_rows[0]["hedged_short_margin_inr"] < opt_rows[0]["naked_short_margin_inr"]
+    assert opt_rows[0]["hedged_cap_roi_pct"] > opt_rows[0]["naked_cap_roi_pct"]
 
     from datetime import timedelta
     from config import ist_now

@@ -156,13 +156,17 @@
     </div>
 
     <div class="card">
-      <h3 style="margin:0 0 10px 0; font-size:16px;">Live Options Arbitrage Opportunities</h3>
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
+        <h3 style="margin:0; font-size:16px;">Live Options Arbitrage Opportunities</h3>
+        <div style="font-size:11.5px; color:var(--muted);">Return % (Spread ROI) unchanged • Naked &amp; Hedged Cap ROI include real fees &amp; sell-side margin (Delta IM fetched, Bybit/Shark/CoinSwitch calculated)</div>
+      </div>
       <div style="overflow-x:auto;">
         <table>
           <thead>
             <tr>
               <th>Asset</th><th>Contract</th><th>Buy Ex</th><th>Sell Ex</th>
               <th>Buy ($)</th><th>Sell ($)</th><th>Spread ($)</th><th>Return %</th>
+              <th>Naked Cap ROI</th><th>Hedged Cap ROI (Sell Wing)</th>
               <th>Liquidity</th><th>Suggested Qty</th><th>Action</th>
             </tr>
           </thead>
@@ -476,10 +480,17 @@
         latestRows = data.rows || [];
         const tbody = document.getElementById("scanBody");
         if (!latestRows.length) {
-          tbody.innerHTML = `<tr><td colspan="11" style="text-align:center; color:var(--muted);">No opportunities matching Min Return ≥ ${minRet}%.</td></tr>`;
+          tbody.innerHTML = `<tr><td colspan="13" style="text-align:center; color:var(--muted);">No opportunities matching Min Return ≥ ${minRet}%.</td></tr>`;
           return;
         }
-        tbody.innerHTML = latestRows.slice(0, 100).map((r, idx) => `
+        const fmtInr = v => "₹" + Number(v || 0).toLocaleString("en-IN", {maximumFractionDigits: 0});
+        tbody.innerHTML = latestRows.slice(0, 100).map((r, idx) => {
+          const nakedCls = (r.naked_cap_roi_pct || 0) > 0 ? "pos" : "neg";
+          const hedgeCls = r.hedge_improves_roi ? "pos" : ((r.hedged_cap_roi_pct || 0) > 0 ? "" : "neg");
+          const hedgeSub = r.hedge_available
+            ? `+$${r.hedge_wing_strike} @ $${r.hedge_wing_ask} • Margin: ${fmtInr(r.hedged_short_margin_inr)} • Net: ${fmtInr(r.hedged_net_profit_inr)}`
+            : `No liquid OTM wing`;
+          return `
           <tr>
             <td><strong>${r.asset}</strong></td>
             <td>${r.expiry} $${r.strike} <span class="badge">${r.type}</span></td>
@@ -489,10 +500,19 @@
             <td>$${r.sell_price}</td>
             <td class="${r.spread_usd >= 0 ? 'pos' : 'neg'}">$${r.spread_usd}</td>
             <td class="${r.return_pct >= 0 ? 'pos' : 'neg'}">${r.return_pct}%</td>
+            <td>
+              <div class="${nakedCls}" style="font-weight:700;">${r.naked_cap_roi_pct ?? 0}%</div>
+              <div style="font-size:10.5px; color:var(--muted);">Margin: ${fmtInr(r.naked_short_margin_inr)} • Net: ${fmtInr(r.naked_net_profit_inr)}</div>
+            </td>
+            <td>
+              <div class="${hedgeCls}" style="font-weight:700;">${r.hedge_available ? (r.hedged_cap_roi_pct + "%") : "—"}</div>
+              <div style="font-size:10.5px; color:var(--muted);">${hedgeSub}</div>
+            </td>
             <td><span class="badge">${r.liquidity_tier} (${r.bottleneck_units})</span></td>
             <td>${r.suggested_qty}</td>
             <td><button class="green" onclick="sendToPaper(${idx})">Paper Trade</button></td>
-          </tr>`).join("");
+          </tr>`;
+        }).join("");
       } catch (e) {
         document.getElementById("lastUpdate").textContent = "Scan error: " + e;
       }

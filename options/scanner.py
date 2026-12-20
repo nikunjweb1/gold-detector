@@ -12,6 +12,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from config import (
+    DELTA_PRODUCTS_URL,
     DELTA_TICKERS_URL,
     MONTH_MAP,
     SESSION,
@@ -64,6 +65,63 @@ def parse_bybit_symbol(symbol: str) -> Optional[Tuple[str, str, str, float]]:
     return asset, opt_type, expiry_iso, float(strike_str)
 
 
+_DELTA_PROD_LOCK = threading.Lock()
+_DELTA_PROD_CACHE: Dict[str, Any] = {"ts": 0.0, "margins": {}}
+
+
+def _normalize_delta_margin_factor(raw_val: Any, default_pct: float = 10.0) -> float:
+    """Normalize Delta /v2/products margin value (e.g. '10' or '0.10') into a decimal factor."""
+    v = safe_float(raw_val, 0.0)
+    if v <= 0:
+        return default_pct / 100.0
+    return v / 100.0 if v > 1.0 else v
+
+
+def fetch_delta_products_margins(
+    assets: Tuple[str, ...] = SUPPORTED_ASSETS, timeout: float = 5.0, ttl_sec: float = 120.0
+) -> Dict[str, Dict[str, Any]]:
+    """Fetch live option initial/maintenance margin specs from Delta /v2/products (cached)."""
+    now_ts = time.time()
+    with _DELTA_PROD_LOCK:
+        if (now_ts - _DELTA_PROD_CACHE["ts"]) < ttl_sec and _DELTA_PROD_CACHE["margins"]:
+            return _DELTA_PROD_CACHE["margins"]
+
+    margins: Dict[str, Dict[str, Any]] = {}
+    try:
+        params = {
+            "contract_types": "call_options,put_options",
+            "underlying_asset_symbols": ",".join(assets),
+        }
+        resp = SESSION.get(DELTA_PRODUCTS_URL, params=params, timeout=timeout)
+        resp.raise_for_status()
+        payload = resp.json()
+        items = payload.get("result", []) if isinstance(payload, dict) else []
+        for item in items:
+            sym = str(item.get("symbol") or "").strip().upper()
+            if not sym:
+                continue
+            im_factor = _normalize_delta_margin_factor(item.get("initial_margin"), 10.0)
+            mm_factor = _normalize_delta_margin_factor(item.get("maintenance_margin"), 5.0)
+            margins[sym] = {
+                "initial_margin_factor": im_factor,
+                "maintenance_margin_factor": mm_factor,
+                "initial_margin_pct": round(im_factor * 100.0, 4),
+                "maintenance_margin_pct": round(mm_factor * 100.0, 4),
+                "initial_margin_scaling_factor": safe_float(item.get("initial_margin_scaling_factor"), 0.0),
+                "contract_value": safe_float(item.get("contract_value"), 0.0),
+                "fetched": True,
+            }
+    except Exception:
+        with _DELTA_PROD_LOCK:
+            return _DELTA_PROD_CACHE["margins"]
+
+    with _DELTA_PROD_LOCK:
+        if margins:
+            _DELTA_PROD_CACHE["ts"] = time.time()
+            _DELTA_PROD_CACHE["margins"] = margins
+        return _DELTA_PROD_CACHE["margins"]
+
+
 def fetch_delta_options(
     assets: Tuple[str, ...] = SUPPORTED_ASSETS, timeout: float = 5.0
 ) -> Dict[Tuple[str, str, str, float], Dict[str, Any]]:
@@ -76,6 +134,7 @@ def fetch_delta_options(
     payload = resp.json()
     items = payload.get("result", []) if isinstance(payload, dict) else []
 
+    prod_margins = fetch_delta_products_margins(assets=assets, timeout=timeout)
     parsed: Dict[Tuple[str, str, str, float], Dict[str, Any]] = {}
     for item in items:
         symbol = item.get("symbol", "")
@@ -90,6 +149,7 @@ def fetch_delta_options(
         mark = safe_float(item.get("mark_price"))
         spot = safe_float(item.get("spot_price"))
 
+        pm = prod_margins.get(symbol.strip().upper(), {})
         parsed[key] = {
             "symbol": symbol,
             "bid": bid,
@@ -98,6 +158,10 @@ def fetch_delta_options(
             "ask_size": ask_size,
             "mark": mark,
             "spot": spot,
+            "initial_margin_factor": pm.get("initial_margin_factor", 0.10),
+            "maintenance_margin_factor": pm.get("maintenance_margin_factor", 0.05),
+            "initial_margin_pct": pm.get("initial_margin_pct", 10.0),
+            "margin_fetched": bool(pm.get("fetched", False)),
         }
     return parsed
 
@@ -311,6 +375,136 @@ def compute_trade_breakdown(
     }
 
 
+
+# ---------------------------------------------------------------------------
+# Exchange Margin Models (Delta Fetched + Bybit/Shark/CoinSwitch Calculated)
+# ---------------------------------------------------------------------------
+
+EXCHANGE_MARGIN_FACTORS = {
+    "BTC": {"max_im": 0.10, "min_im": 0.05, "mm": 0.03},
+    "ETH": {"max_im": 0.10, "min_im": 0.05, "mm": 0.05},
+    "XAUT": {"max_im": 0.15, "min_im": 0.10, "mm": 0.075},
+}
+
+
+def compute_naked_short_margin_usd(
+    asset: str,
+    opt_type: str,
+    strike: float,
+    spot_usd: float,
+    sell_price_usd: float,
+    qty: float,
+    sell_exchange: str = "CoinSwitch / Bybit",
+    delta_im_factor: Optional[float] = None,
+) -> Dict[str, Any]:
+    """
+    - If Delta is sell side: uses fetched initial_margin_factor from Delta /v2/products.
+    - If Bybit/Shark/CoinSwitch is sell side: calculates exact UTA Cross Margin:
+      IM = [max(MaxIM * Spot - OTM, MinIM * Spot) + SellPremium] * Qty
+    """
+    q = max(0.0, float(qty))
+    sp = max(0.0, float(spot_usd))
+    prem = max(0.0, float(sell_price_usd))
+    otm = max(0.0, strike - sp) if opt_type.upper() in ("CALL", "C") else max(0.0, sp - strike)
+
+    if sell_exchange == "Delta" and delta_im_factor and delta_im_factor > 0:
+        max_im = float(delta_im_factor)
+        min_im = max_im * 0.5
+        source = "DELTA_FETCHED"
+    else:
+        factors = EXCHANGE_MARGIN_FACTORS.get(asset.upper(), {"max_im": 0.10, "min_im": 0.05, "mm": 0.05})
+        max_im = factors["max_im"]
+        min_im = factors["min_im"]
+        source = "EXCHANGE_FORMULA"
+
+    if sp > 0:
+        risk_part = max((max_im * sp) - otm, min_im * sp)
+    else:
+        risk_part = prem * 1.10
+
+    unit_im_usd = risk_part + prem
+    total_im_usd = unit_im_usd * q
+    return {
+        "unit_im_usd": round(unit_im_usd, 2),
+        "total_im_usd": round(total_im_usd, 2),
+        "otm_usd": round(otm, 2),
+        "margin_source": source,
+    }
+
+
+def find_best_sell_wing(
+    sell_map: Dict[Tuple[str, str, str, float], Dict[str, Any]],
+    asset: str,
+    opt_code: str,
+    expiry_iso: str,
+    short_strike: float,
+    qty: float,
+    spot_usd: float,
+    sell_rate: float,
+    buy_total_inr: float,
+    sell_net_inr: float,
+    naked_net_profit_inr: float,
+    naked_short_margin_inr: float,
+    sell_fee_pct: float = 0.020,
+    sell_cap_pct: float = 12.5,
+    sell_gst_pct: float = 0.0,
+) -> Optional[Dict[str, Any]]:
+    """
+    Auto-selects the best protective OTM wing on the SELLING EXCHANGE ONLY
+    (same asset, same option type, same expiry) that maximizes Hedged Capital ROI %.
+    """
+    if qty <= 0 or naked_net_profit_inr <= 0:
+        return None
+
+    best: Optional[Dict[str, Any]] = None
+    for (w_asset, w_opt, w_exp, w_strike), w_data in sell_map.items():
+        if w_asset != asset or w_opt != opt_code or w_exp != expiry_iso:
+            continue
+        if opt_code == "C" and w_strike <= short_strike:
+            continue
+        if opt_code == "P" and (w_strike >= short_strike or w_strike <= 0):
+            continue
+
+        w_ask = safe_float(w_data.get("ask"))
+        w_avail = safe_float(w_data.get("ask_size"))
+        if w_ask <= 0 or w_avail < qty:
+            continue
+
+        w_fee = compute_real_option_leg_fee(
+            qty=qty,
+            option_price_usd=w_ask,
+            spot_usd=spot_usd,
+            notional_fee_pct=sell_fee_pct,
+            premium_cap_pct=sell_cap_pct,
+            gst_pct=sell_gst_pct,
+        )["total_fee_usd"]
+        wing_cost_inr = ((w_ask * qty) + w_fee) * sell_rate
+        hedged_net_inr = naked_net_profit_inr - wing_cost_inr
+        if hedged_net_inr <= 0:
+            continue
+
+        spread_width_usd = abs(w_strike - short_strike)
+        spread_margin_inr = max(0.0, (spread_width_usd * qty * sell_rate) - sell_net_inr)
+        hedged_margin_inr = min(naked_short_margin_inr, spread_margin_inr)
+        hedged_deployed_inr = buy_total_inr + wing_cost_inr + hedged_margin_inr
+        if hedged_deployed_inr <= 0:
+            continue
+
+        hedged_cap_roi_pct = (hedged_net_inr / hedged_deployed_inr) * 100.0
+        if best is None or hedged_cap_roi_pct > best["hedged_cap_roi_pct"]:
+            best = {
+                "hedge_wing_strike": w_strike,
+                "hedge_wing_symbol": w_data.get("symbol", ""),
+                "hedge_wing_ask": round(w_ask, 2),
+                "hedge_wing_cost_inr": round(wing_cost_inr, 2),
+                "hedged_short_margin_inr": round(hedged_margin_inr, 2),
+                "hedged_deployed_inr": round(hedged_deployed_inr, 2),
+                "hedged_net_profit_inr": round(hedged_net_inr, 2),
+                "hedged_cap_roi_pct": round(hedged_cap_roi_pct, 2),
+            }
+    return best
+
+
 def compute_arbitrage_rows(
     delta_map: Dict[Tuple[str, str, str, float], Dict[str, Any]],
     bybit_map: Dict[Tuple[str, str, str, float], Dict[str, Any]],
@@ -381,6 +575,49 @@ def compute_arbitrage_rows(
             spot_usd=spot_val,
         )
 
+        eval_qty = sizing["suggested_qty"] if sizing["suggested_qty"] > 0 else max(min_qty, 0.01)
+        is_delta_buy = buy_ex == "Delta"
+        buy_rate = delta_rate if is_delta_buy else shark_rate
+        sell_rate = shark_rate if is_delta_buy else delta_rate
+        bd = compute_trade_breakdown(
+            qty=eval_qty,
+            buy_price_usd=buy_price,
+            sell_price_usd=sell_price,
+            delta_rate=buy_rate,
+            shark_rate=sell_rate,
+            spot_usd=spot_val,
+        )
+        naked_margin = compute_naked_short_margin_usd(
+            asset=asset,
+            opt_type=opt_label,
+            strike=strike,
+            spot_usd=spot_val,
+            sell_price_usd=sell_price,
+            qty=eval_qty,
+            sell_exchange=sell_ex,
+            delta_im_factor=d.get("initial_margin_factor") if not is_delta_buy else None,
+        )
+        naked_short_margin_inr = round(naked_margin["total_im_usd"] * sell_rate, 2)
+        naked_deployed_inr = round(bd["buy_total_inr"] + naked_short_margin_inr, 2)
+        naked_net_profit_inr = round(bd["net_profit_inr"], 2)
+        naked_cap_roi_pct = round((naked_net_profit_inr / naked_deployed_inr) * 100.0, 2) if naked_deployed_inr > 0 else 0.0
+
+        sell_map_for_wing = bybit_map if is_delta_buy else delta_map
+        best_wing = find_best_sell_wing(
+            sell_map=sell_map_for_wing,
+            asset=asset,
+            opt_code=opt_code,
+            expiry_iso=expiry_iso,
+            short_strike=strike,
+            qty=eval_qty,
+            spot_usd=spot_val,
+            sell_rate=sell_rate,
+            buy_total_inr=bd["buy_total_inr"],
+            sell_net_inr=bd["sell_net_inr"],
+            naked_net_profit_inr=naked_net_profit_inr,
+            naked_short_margin_inr=naked_short_margin_inr,
+        )
+
         rows.append({
             "asset": asset,
             "type": opt_label,
@@ -400,7 +637,25 @@ def compute_arbitrage_rows(
             "sell_price": round(sell_price, 2),
             "spread_usd": round(spread_usd, 2),
             "return_pct": round(return_pct, 2),
-            "spot": round(d["spot"] or b["spot"], 2),
+            "spot": spot_val,
+            "delta_im_pct": d.get("initial_margin_pct", 10.0),
+            "delta_margin_fetched": bool(d.get("margin_fetched", False)),
+            "margin_source": naked_margin["margin_source"],
+            "eval_qty": eval_qty,
+            "naked_short_margin_inr": naked_short_margin_inr,
+            "naked_deployed_inr": naked_deployed_inr,
+            "naked_net_profit_inr": naked_net_profit_inr,
+            "naked_cap_roi_pct": naked_cap_roi_pct,
+            "hedge_available": best_wing is not None,
+            "hedge_wing_strike": best_wing["hedge_wing_strike"] if best_wing else None,
+            "hedge_wing_symbol": best_wing["hedge_wing_symbol"] if best_wing else "",
+            "hedge_wing_ask": best_wing["hedge_wing_ask"] if best_wing else 0.0,
+            "hedge_wing_cost_inr": best_wing["hedge_wing_cost_inr"] if best_wing else 0.0,
+            "hedged_short_margin_inr": best_wing["hedged_short_margin_inr"] if best_wing else naked_short_margin_inr,
+            "hedged_deployed_inr": best_wing["hedged_deployed_inr"] if best_wing else naked_deployed_inr,
+            "hedged_net_profit_inr": best_wing["hedged_net_profit_inr"] if best_wing else naked_net_profit_inr,
+            "hedged_cap_roi_pct": best_wing["hedged_cap_roi_pct"] if best_wing else naked_cap_roi_pct,
+            "hedge_improves_roi": bool(best_wing and best_wing["hedged_cap_roi_pct"] > naked_cap_roi_pct),
             **sizing,
         })
 

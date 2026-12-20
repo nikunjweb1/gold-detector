@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
 from config import atomic_save_json, ist_now, ist_str, load_json, safe_float
-from options.scanner import compute_arbitrage_rows, compute_real_option_leg_fee, compute_trade_breakdown, get_cached_options_maps
+from options.scanner import compute_arbitrage_rows, compute_naked_short_margin_usd, compute_real_option_leg_fee, compute_trade_breakdown, get_cached_options_maps
 
 
 class OptionsPaperEngine:
@@ -229,8 +229,17 @@ class OptionsPaperEngine:
             shark_gst_pct=s_gst_pct,
         )
         buy_cost_inr = breakdown["buy_total_inr"]
-        # 10% spot margin + option premium reserve on Shark/Bybit short leg
-        margin_lock_inr = round(max(spot_usd * qty * s_rate * 0.10, breakdown["sell_gross_inr"] * 1.10), 2)
+        # Real exchange short margin formula (or Delta fetched margin if Delta is sell side)
+        margin_info = compute_naked_short_margin_usd(
+            asset=row["asset"],
+            opt_type=row["type"],
+            strike=safe_float(row.get("strike")),
+            spot_usd=spot_usd,
+            sell_price_usd=row["sell_price"],
+            qty=qty,
+            sell_exchange=str(row.get("sell_exchange") or "CoinSwitch / Bybit"),
+        )
+        margin_lock_inr = round(margin_info["total_im_usd"] * s_rate, 2)
 
         if self.delta_cash_inr < buy_cost_inr or self.shark_cash_inr < margin_lock_inr:
             return None
