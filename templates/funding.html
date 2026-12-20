@@ -36,6 +36,9 @@
     .badge { padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 700; background: #1e293b; }
     .warn { background: #3b1d1d; border: 1px solid #ef4444; color: #fecaca; padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-size: 13px; display: none; }
     .toast { background: #0f2e22; border: 1px solid var(--green); color: #a7f3d0; padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; display: none; font-size: 13px; }
+    .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,0.72); display: none; align-items: center; justify-content: center; z-index: 60; padding: 16px; }
+    .modal { background: var(--card); border: 1px solid var(--border); border-radius: 12px; max-width: 560px; width: 100%; padding: 18px; }
+    .preview-box { background: #0c121c; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-top: 12px; font-size: 12px; line-height: 1.6; }
   </style>
 </head>
 <body>
@@ -96,12 +99,12 @@
             </select>
           </div>
           <div>
-            <label>Manual Trade Strategy</label>
+            <label>Default Strategy</label>
             <select id="manualStrategy">
-              <option value="LONG_TERM_CARRY">Long-Term Carry (3x)</option>
               <option value="SNIPER">Sniper Quick Exit (5x)</option>
-              <option value="BASIS_ENTRY">Basis-Adjusted Entry (3x)</option>
-              <option value="FAST_INTERVAL">1h / 4h Compound (4x)</option>
+              <option value="FAST_COMPOUND">1h / 4h Compound (4x)</option>
+              <option value="LONG_TERM_CARRY">Long-Term Carry (3x)</option>
+              <option value="BASIS_ADJUSTED">Basis-Adjusted Entry (3x)</option>
             </select>
           </div>
           <button onclick="fetchFundingScan()">Refresh Now</button>
@@ -130,6 +133,47 @@
           </thead>
           <tbody id="fScanBody"></tbody>
         </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- Strategy Picker Modal on Paper Trade -->
+  <div id="deployModal" class="modal-bg" onclick="if(event.target===this) closeDeployModal()">
+    <div class="modal">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+        <h3 style="margin:0; font-size:16px;" id="depTitle">Deploy Paper Trade</h3>
+        <button class="secondary" onclick="closeDeployModal()">Close</button>
+      </div>
+      <div id="depSub" style="font-size:12px; color:var(--muted); margin-bottom:12px;"></div>
+
+      <div style="margin-bottom:10px;">
+        <label>Which Strategy Should Manage This Trade?</label>
+        <select id="depStrategy" onchange="onDeployStratChange()" style="width:100%; padding:8px;">
+          <option value="SNIPER">Sniper (Quick Exit) — 5x • MAKER</option>
+          <option value="FAST_COMPOUND">1h / 4h Compound — 4x • MAKER</option>
+          <option value="LONG_TERM_CARRY">Long-Term Carry — 3x • MAKER</option>
+          <option value="BASIS_ADJUSTED">Basis-Adjusted Entry — 3x • MAKER</option>
+        </select>
+        <div id="depStratDesc" style="font-size:11.5px; color:var(--gold); margin-top:4px;"></div>
+      </div>
+
+      <div class="controls" style="margin-bottom:6px;">
+        <div><label>Leverage (x)</label><input type="number" id="depLev" step="0.5" min="1" max="20" oninput="updateDeployPreview()" style="width:90px;" /></div>
+        <div><label>Alloc %</label><input type="number" id="depAlloc" step="1" min="1" max="50" oninput="updateDeployPreview()" style="width:90px;" /></div>
+        <div>
+          <label>Order Mode</label>
+          <select id="depFee" onchange="updateDeployPreview()">
+            <option value="MAKER">MAKER (Limit 0.087%)</option>
+            <option value="TAKER">TAKER (Market 0.228%)</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="depPreview" class="preview-box"></div>
+
+      <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:14px;">
+        <button class="secondary" onclick="closeDeployModal()">Cancel</button>
+        <button class="green" onclick="confirmDeployFunding()">Confirm & Deploy Trade</button>
       </div>
     </div>
   </div>
@@ -206,22 +250,78 @@
       } catch (e) {}
     }
 
-    async function openManualFunding(idx) {
+    let pendingTradeRow = null;
+    const STRAT_DEFAULTS = {
+      SNIPER:          { name: "Sniper (Quick Exit)",   lev: 5, alloc: 15, fee: "MAKER", desc: "Enters before settlement, collects 1 payout, and auto-exits right after." },
+      FAST_COMPOUND:   { name: "1h / 4h Compound",      lev: 4, alloc: 15, fee: "MAKER", desc: "Compounds fast 1h/4h perpetual settlements; auto-exits if spread flips." },
+      LONG_TERM_CARRY: { name: "Long-Term Carry",       lev: 3, alloc: 20, fee: "MAKER", desc: "Holds steady positive spreads across multiple 8h settlements." },
+      BASIS_ADJUSTED:  { name: "Basis-Adjusted Entry",  lev: 3, alloc: 15, fee: "MAKER", desc: "Requires favorable entry basis + positive funding spread." }
+    };
+
+    function openManualFunding(idx) {
       const r = latestScanRows[idx];
       if (!r) return;
-      const sk = document.getElementById("manualStrategy").value || "LONG_TERM_CARRY";
-      const levMap = { SNIPER: 5, LONG_TERM_CARRY: 3, BASIS_ENTRY: 3, FAST_INTERVAL: 4 };
+      pendingTradeRow = r;
+      const defaultSk = document.getElementById("manualStrategy").value || "SNIPER";
+      document.getElementById("depStrategy").value = defaultSk;
+      onDeployStratChange();
+      document.getElementById("depTitle").textContent = `Deploy Paper Trade — ${r.coin} (${r.net_8h}% / 8h)`;
+      document.getElementById("depSub").innerHTML = `LONG <strong>${r.long_ex}</strong> (${r.long_iv}h) / SHORT <strong>${r.short_ex}</strong> (${r.short_iv}h) • Countdown: <strong>${r.countdown}</strong> • Book Liq: <strong>$${Number(r.book_liq_usd || 0).toLocaleString()}</strong>`;
+      document.getElementById("deployModal").style.display = "flex";
+    }
+
+    function closeDeployModal() {
+      document.getElementById("deployModal").style.display = "none";
+      pendingTradeRow = null;
+    }
+
+    function onDeployStratChange() {
+      const sk = document.getElementById("depStrategy").value;
+      const cfg = STRAT_DEFAULTS[sk] || STRAT_DEFAULTS.SNIPER;
+      document.getElementById("depLev").value = cfg.lev;
+      document.getElementById("depAlloc").value = cfg.alloc;
+      document.getElementById("depFee").value = cfg.fee;
+      document.getElementById("depStratDesc").textContent = cfg.desc;
+      updateDeployPreview();
+    }
+
+    function updateDeployPreview() {
+      if (!pendingTradeRow) return;
+      const r = pendingTradeRow;
+      const lev = Math.max(1, Math.min(20, parseFloat(document.getElementById("depLev").value) || 3));
+      const alloc = Math.max(1, Math.min(50, parseFloat(document.getElementById("depAlloc").value) || 15));
+      const feeMode = document.getElementById("depFee").value || "MAKER";
+      const rtFeePct = feeMode === "TAKER" ? 0.2280 : 0.0872;
+      const liqMovePct = ((100 / lev) * 0.90).toFixed(1);
+      const bookCap = r.book_liq_usd > 0 ? `$${Math.round(r.book_liq_usd * 0.50).toLocaleString()} (50% of $${Number(r.book_liq_usd).toLocaleString()})` : "No book cap";
+      document.getElementById("depPreview").innerHTML = `
+        <div>• <strong>Execution:</strong> ${feeMode === "MAKER" ? "LIMIT (Maker — 0.0872% round-trip)" : "MARKET (Taker — 0.2280% round-trip)"}</div>
+        <div>• <strong>Allocation & Leverage:</strong> ${alloc}% equity @ ${lev}x (Est. Liq Buffer: ~${liqMovePct}% move)</div>
+        <div>• <strong>Liquidity Cap:</strong> ${bookCap}</div>
+        <div>• <strong>Spread vs Fee Breakeven:</strong> Net 8h ${r.net_8h}% vs Fee ${rtFeePct}% | Basis: ${r.basis_pct}%</div>
+      `;
+    }
+
+    async function confirmDeployFunding() {
+      if (!pendingTradeRow) return;
+      const r = pendingTradeRow;
+      const sk = document.getElementById("depStrategy").value || "SNIPER";
+      const lev = parseFloat(document.getElementById("depLev").value) || 5;
+      const alloc = parseFloat(document.getElementById("depAlloc").value) || 15;
+      const feeMode = document.getElementById("depFee").value || "MAKER";
+      closeDeployModal();
+
       const res = await fetch("/api/funding/manual", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({row: r, strategy_key: sk, leverage: levMap[sk] || 3, alloc_pct: 15})
+        body: JSON.stringify({row: r, strategy_key: sk, leverage: lev, alloc_pct: alloc, fee_mode: feeMode})
       });
       const data = await res.json();
       const toast = document.getElementById("toastBox");
       if (data.opened && data.position) {
-        toast.innerHTML = `Opened <strong>${data.position.coin}</strong> paper trade under <strong>${data.position.strategy_name}</strong> (${data.position.leverage}x, Margin: ₹${Number(data.position.margin_total_inr).toLocaleString("en-IN")}). <a href="/funding-paper" style="color:#fff; text-decoration:underline; margin-left:8px;">Open Funding Paper Algo →</a>`;
+        toast.innerHTML = `Opened <strong>${data.position.coin}</strong> paper trade under <strong>${data.position.strategy_name}</strong> (${data.position.leverage}x, ${data.position.fee_mode}, Margin: ₹${Number(data.position.margin_total_inr).toLocaleString("en-IN")}). <a href="/funding-paper" style="color:#fff; text-decoration:underline; margin-left:8px;">Open Funding Paper Algo →</a>`;
       } else {
-        toast.innerHTML = `Could not open <strong>${r.coin}</strong> (already open or insufficient free cash). <a href="/funding-paper" style="color:#fff; text-decoration:underline; margin-left:8px;">Check Funding Paper Algo →</a>`;
+        toast.innerHTML = `Could not open <strong>${r.coin}</strong> (already open, book liquidity too thin, or insufficient free cash). <a href="/funding-paper" style="color:#fff; text-decoration:underline; margin-left:8px;">Check Funding Paper Algo →</a>`;
       }
       toast.style.display = "block";
     }

@@ -168,7 +168,8 @@ def open_funding_manual(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
     sk = str(payload.get("strategy_key") or "LONG_TERM_CARRY")
     lev = float(payload.get("leverage") or 3.0)
     alloc = float(payload.get("alloc_pct") or 15.0)
-    pos = FUNDING_PAPER_ENGINE.open_manual(row, strategy_key=sk, leverage=lev, alloc_pct=alloc)
+    fmode = payload.get("fee_mode")
+    pos = FUNDING_PAPER_ENGINE.open_manual(row, strategy_key=sk, leverage=lev, alloc_pct=alloc, fee_mode=fmode)
     return JSONResponse({"opened": pos is not None, "position": pos, "paper": FUNDING_PAPER_ENGINE.snapshot()})
 
 

@@ -188,6 +188,12 @@ def run_tests() -> None:
     assert len(rst_p["closed_trades"]) == 0
     assert "ts_epoch" in PAPER_ENGINE.snapshot()["equity_history"][0]
 
+    # 5b. Manual Funding Trade Strategy Picker & fee_mode override
+    r_man = client.post("/api/funding/manual", json={"row": f_rows[0], "strategy_key": "SNIPER", "leverage": 5.0, "alloc_pct": 10.0, "fee_mode": "TAKER"})
+    assert r_man.status_code == 200 and r_man.json()["opened"] is True
+    assert r_man.json()["position"]["fee_mode"] == "TAKER"
+    assert "deployModal" in client.get("/funding").text
+
     # 6. Live Vault PIN & Kill Switch
     r_bad = client.post("/api/live/toggle", json={"pin": "0000", "options_live_enabled": True})
     assert r_bad.status_code == 403

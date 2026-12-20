@@ -435,11 +435,11 @@ class FundingPaperEngine:
         self._save_locked()
         return pos
 
-    def open_manual(self, row: Dict[str, Any], strategy_key: str = "MANUAL", leverage: float = 3.0, alloc_pct: float = 15.0) -> Optional[Dict[str, Any]]:
+    def open_manual(self, row: Dict[str, Any], strategy_key: str = "MANUAL", leverage: float = 3.0, alloc_pct: float = 15.0, fee_mode: Optional[str] = None) -> Optional[Dict[str, Any]]:
         with self.lock:
             strat = self.strategies.get(strategy_key)
             sname = strat["name"] if strat else "Manual Trade"
-            fmode = strat["fee_mode"] if strat else "MAKER"
+            fmode = str(fee_mode).upper() if fee_mode else (strat["fee_mode"] if strat else "MAKER")
             return self._open_trade_locked(
                 row=row,
                 strategy_key=strategy_key,
