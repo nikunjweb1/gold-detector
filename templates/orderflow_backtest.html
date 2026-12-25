@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Order Flow Backtest Studio — Gold Detector</title>
+<title>Order Flow Backtest Studio v2 — Gold Detector</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 <style>
@@ -17,7 +17,7 @@ body{margin:0;background:var(--bg);color:var(--txt);font:13px/1.45 Inter,system-
 .wrap{max-width:1460px;margin:0 auto;padding:14px 16px 40px}
 .card{background:var(--card);border:1px solid var(--bdr);border-radius:10px;padding:14px;margin-bottom:14px}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:end}
-.fld{display:flex;flex-direction:column;gap:4px;min-width:105px}
+.fld{display:flex;flex-direction:column;gap:4px;min-width:96px}
 .fld label{font-size:11px;color:var(--mut);font-weight:600}
 input,select{background:var(--bg);color:var(--txt);border:1px solid var(--bdr);border-radius:6px;padding:7px 9px;font-size:12px}
 .btn{padding:8px 14px;border:none;border-radius:6px;font-weight:700;cursor:pointer;font-size:12px}
@@ -81,12 +81,21 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
         <select id="sym"><option>BTCUSDT</option><option>ETHUSDT</option><option>SOLUSDT</option></select>
       </div>
       <div class="fld">
+        <label>Execution TF</label>
+        <select id="tf">
+          <option value="15" selected>15m (Recommended)</option>
+          <option value="30">30m (Swing)</option>
+          <option value="5">5m (Active)</option>
+          <option value="1">1m (High-Freq)</option>
+        </select>
+      </div>
+      <div class="fld">
         <label>Lookback Days</label>
-        <select id="days"><option value="7">7 Days</option><option value="14" selected>14 Days</option><option value="30">30 Days</option><option value="60">60 Days</option></select>
+        <select id="days"><option value="14">14 Days</option><option value="30">30 Days</option><option value="60" selected>60 Days</option></select>
       </div>
       <div class="fld">
         <label>Starting Capital</label>
-        <input id="cap" type="number" value="10000" style="width:105px">
+        <input id="cap" type="number" value="100000" style="width:105px">
       </div>
       <div class="fld">
         <label>Display Currency</label>
@@ -94,7 +103,7 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
       </div>
       <div class="fld">
         <label>Risk / Trade %</label>
-        <input id="risk" type="number" step="0.25" value="1.0" style="width:80px">
+        <input id="risk" type="number" step="0.25" value="1.0" style="width:76px">
       </div>
       <div class="fld">
         <label>Max Leverage</label>
@@ -103,19 +112,24 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
       <div class="fld">
         <label>Fees &amp; Slippage (RT)</label>
         <select id="fee">
+          <option value="0.00075" selected>Maker Entry (0.075%)</option>
+          <option value="0.0004">Maker Both (0.04%)</option>
           <option value="0.0013">Taker + Slip (0.13%)</option>
-          <option value="0.00075">Maker Entry (0.075%)</option>
           <option value="0">Zero Fees (0%)</option>
         </select>
       </div>
       <div class="fld">
-        <label>SL / TP / Vol Mult</label>
+        <label>SL / TP / Vol / CD</label>
         <div style="display:flex;gap:4px">
-          <input id="slm" type="number" step="0.1" value="1.0" style="width:52px" title="Stop-Loss ATR Multiplier">
-          <input id="tpm" type="number" step="0.1" value="1.0" style="width:52px" title="Take-Profit ATR Multiplier">
-          <input id="volm" type="number" step="0.1" value="1.5" style="width:52px" title="Volume Spike Multiplier">
+          <input id="slm" type="number" step="0.1" value="1.0" style="width:48px" title="Stop-Loss ATR Multiplier">
+          <input id="tpm" type="number" step="0.1" value="1.0" style="width:48px" title="Take-Profit ATR Multiplier">
+          <input id="volm" type="number" step="0.1" value="1.6" style="width:48px" title="Volume Spike Multiplier">
+          <input id="cd" type="number" step="1" value="4" style="width:44px" title="Cooldown Bars After Exit">
         </div>
       </div>
+      <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:#cbd5e1;padding-bottom:7px;cursor:pointer" title="Moves SL to Breakeven at +1.2R and trails ATR beyond +1.8R">
+        <input type="checkbox" id="trail" checked> BE + Trail
+      </label>
       <button class="btn btn-s" id="syncBtn">1. Sync Tick Data</button>
       <button class="btn btn-p" id="runBtn">2. Run Backtest</button>
     </div>
@@ -124,12 +138,12 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
       <span id="syncStatus"></span>
     </div>
     <div class="prog" id="syncBar"><div id="syncFill"></div></div>
-    <div class="guide">Step 1 downloads real tick-by-tick Buy/Sell trades from Bybit's public archive (cached locally). Step 2 tests your 2 raw webinar setups head-to-head against 4 institutional Multi-Timeframe (MTF) order-flow strategies net of real fees.</div>
+    <div class="guide">v2 Engine aggregates your cached real 1m footprint ticks into clean 5m/15m/30m bars (no re-download needed), enforces fee-aware stop floors &amp; cooldowns, and adds Breakeven + ATR Trailing Stops so exchange fees stop eating your gross edge.</div>
   </div>
 
   <div class="card">
     <h3 style="margin:0 0 6px">Strategy Comparison Leaderboard <span id="rangeTag" style="font-size:12px;color:var(--mut);font-weight:400"></span></h3>
-    <div class="guide">Click any strategy row below to inspect its exact equity curve, drawdown, average win/loss, and individual trades. Watch for "Killed by Fees" — strategies that win gross but bleed after real exchange costs.</div>
+    <div class="guide">Click any strategy row below to inspect its exact equity curve, drawdown, average win/loss, and individual trades. Compare 15m Maker vs 1m Taker to see why execution timeframe &amp; limit fills decide profitability.</div>
     <div style="overflow-x:auto">
       <table>
         <thead>
@@ -149,7 +163,7 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
           </tr>
         </thead>
         <tbody id="lbBody">
-          <tr><td colspan="12" style="text-align:center;color:var(--mut);padding:18px">Click "1. Sync Tick Data" then "2. Run Backtest" to compare all 6 strategies.</td></tr>
+          <tr><td colspan="12" style="text-align:center;color:var(--mut);padding:18px">Click "2. Run Backtest" (or "1. Sync Tick Data" if no cache exists yet) to compare all 6 strategies.</td></tr>
         </tbody>
       </table>
     </div>
@@ -219,7 +233,7 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
       </div>
       <div id="inspectReason" class="guide" style="display:block;border-left-color:var(--grn)"></div>
       <div id="candleBox" style="height:290px;width:100%"></div>
-      <div style="font-size:11px;color:var(--mut);margin:4px 0">1-Min Executed Order-Flow Delta (Green = Aggressive Buying, Red = Aggressive Selling)</div>
+      <div style="font-size:11px;color:var(--mut);margin:4px 0">Executed Order-Flow Delta (Green = Aggressive Buying, Red = Aggressive Selling)</div>
       <div id="deltaBox" style="height:110px;width:100%"></div>
     </div>
 
@@ -297,8 +311,10 @@ $("runBtn").onclick=async()=>{
     const res=await (await fetch("/api/orderflow/run",{
       method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({
-        symbol:$("sym").value,days:+$("days").value,capital:+$("cap").value,risk_pct:+$("risk").value,
-        leverage:+$("lev").value,fee_rt:+$("fee").value,sl_mult:+$("slm").value,tp_mult:+$("tpm").value,vol_mult:+$("volm").value
+        symbol:$("sym").value,tf_min:+$("tf").value,days:+$("days").value,capital:+$("cap").value,
+        risk_pct:+$("risk").value,leverage:+$("lev").value,fee_rt:+$("fee").value,
+        sl_mult:+$("slm").value,tp_mult:+$("tpm").value,vol_mult:+$("volm").value,
+        cooldown:+$("cd").value,use_trail:$("trail").checked
       })
     })).json();
     if(!res.ok){alert(res.detail||"Backtest failed");return;}
@@ -313,7 +329,7 @@ function mkChart(id,cfg){if(CHARTS[id])CHARTS[id].destroy();CHARTS[id]=new Chart
 function kv(l,v,tip="",c=""){return `<div class="kv"><span>${l}${tip?`<span class="q" title="${tip}">?</span>`:""}</span><strong class="${c}">${v}</strong></div>`;}
 
 function renderAll(){
-  $("rangeTag").textContent=`(${DATA.symbol} • ${DATA.bar_count.toLocaleString()} 1m footprint bars • ${DATA.start_ist} → ${DATA.end_ist} IST)`;
+  $("rangeTag").textContent=`(${DATA.symbol} • ${DATA.tf_min}m bars • ${DATA.bar_count.toLocaleString()} footprint candles • ${DATA.start_ist} → ${DATA.end_ist} IST)`;
   $("detailSec").style.display="block";$("chartsSec").style.display="block";
   const rows=Object.values(DATA.strategies).sort((a,b)=>b.metrics.net_pnl-a.metrics.net_pnl);
   $("lbBody").innerHTML=rows.map(s=>{
@@ -411,7 +427,7 @@ window.inspectTrade=async id=>{
   $("inspectCard").style.display="block";$("inspectCard").scrollIntoView({behavior:"smooth"});
   $("inspectTitle").textContent=`Trade #${t.id} • ${t.side} ${DATA.symbol} (${t.entry_ist} → ${t.exit_ist} IST) • Net ${fmtM(t.net)}`;
   $("inspectReason").textContent=`Why this trade fired: ${t.reason} | Exited via ${t.exit_reason} after ${t.hold_min}m.`;
-  const w=await (await fetch(`/api/orderflow/trade-chart?symbol=${DATA.symbol}&entry_ts=${t.entry_ts}&exit_ts=${t.exit_ts}`)).json();
+  const w=await (await fetch(`/api/orderflow/trade-chart?symbol=${DATA.symbol}&entry_ts=${t.entry_ts}&exit_ts=${t.exit_ts}&tf_min=${DATA.tf_min||15}`)).json();
   $("candleBox").innerHTML="";$("deltaBox").innerHTML="";
   const opt={layout:{background:{color:"#0b0f19"},textColor:"#94a3b8"},grid:{vertLines:{color:"#1b2436"},horzLines:{color:"#1b2436"}},timeScale:{timeVisible:true,secondsVisible:false}};
   const c1=LightweightCharts.createChart($("candleBox"),{...opt,width:$("candleBox").clientWidth||900,height:290});
