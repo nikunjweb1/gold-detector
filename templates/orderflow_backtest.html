@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Order Flow Backtest Studio — Gold Detector</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+:root{--bg:#0b0f19;--card:#121826;--card2:#182033;--bdr:#222c42;--txt:#e5e7eb;--mut:#94a3b8;--grn:#10b981;--red:#ef4444;--blu:#38bdf8;--amb:#f59e0b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:13px/1.45 Inter,system-ui,sans-serif}
+.nav{display:flex;align-items:center;justify-content:space-between;padding:10px 18px;background:var(--card);border-bottom:1px solid var(--bdr);flex-wrap:wrap;gap:10px}
+.nav a{color:var(--mut);text-decoration:none;padding:6px 11px;border-radius:6px;font-weight:600;font-size:12px}
+.nav a:hover,.nav a.act{background:#1e293b;color:#fff}
+.nav a.act{border:1px solid var(--blu);color:var(--blu)}
+.wrap{max-width:1460px;margin:0 auto;padding:14px 16px 40px}
+.card{background:var(--card);border:1px solid var(--bdr);border-radius:10px;padding:14px;margin-bottom:14px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:end}
+.fld{display:flex;flex-direction:column;gap:4px;min-width:105px}
+.fld label{font-size:11px;color:var(--mut);font-weight:600}
+input,select{background:var(--bg);color:var(--txt);border:1px solid var(--bdr);border-radius:6px;padding:7px 9px;font-size:12px}
+.btn{padding:8px 14px;border:none;border-radius:6px;font-weight:700;cursor:pointer;font-size:12px}
+.btn-p{background:var(--blu);color:#04101d}
+.btn-s{background:#23314c;color:#e2e8f0}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.guide{font-size:12px;color:#a5b4fc;background:#171f36;border-left:3px solid var(--blu);padding:7px 10px;border-radius:4px;margin:6px 0 10px}
+body.pro-mode .guide{display:none}
+.pill{display:inline-block;padding:2px 8px;border-radius:99px;font-size:11px;font-weight:700}
+.p-green{background:rgba(16,185,129,.16);color:var(--grn)}
+.p-red{background:rgba(239,68,68,.16);color:var(--red)}
+.p-amber{background:rgba(245,158,11,.18);color:var(--amb)}
+.p-blue{background:rgba(56,189,248,.16);color:var(--blu)}
+.p-muted{background:#1e293b;color:var(--mut)}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{padding:8px 9px;border-bottom:1px solid var(--bdr);text-align:right;white-space:nowrap}
+th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}
+th{color:var(--mut);font-size:11px;text-transform:uppercase}
+tbody tr.click{cursor:pointer}
+tbody tr.click:hover{background:#192236}
+tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.grid2{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+@media(max-width:1000px){.grid4,.grid2{grid-template-columns:1fr}}
+.kcard{background:var(--card2);border:1px solid var(--bdr);border-radius:8px;padding:12px}
+.kcard h4{margin:0 0 8px;font-size:12px;color:var(--blu);text-transform:uppercase;letter-spacing:.4px}
+.kv{display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px dashed #253049}
+.kv:last-child{border:none}
+.q{display:inline-block;width:14px;height:14px;line-height:14px;text-align:center;border-radius:50%;background:#26334d;color:#93c5fd;font-size:10px;cursor:help;margin-left:4px}
+.pos{color:var(--grn);font-weight:700}
+.neg{color:var(--red);font-weight:700}
+.bar-bg{height:8px;background:#2a1820;border-radius:99px;overflow:hidden;margin-top:6px}
+.bar-fg{height:100%;background:var(--grn)}
+.prog{height:6px;background:#1e293b;border-radius:99px;overflow:hidden;margin-top:6px;display:none}
+.prog div{height:100%;background:var(--blu);width:0%;transition:.3s}
+.ch{position:relative;height:260px}
+.ch-sm{position:relative;height:190px}
+</style>
+</head>
+<body>
+<div class="nav">
+  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+    <strong style="color:#fff;font-size:14px;margin-right:8px">Gold Detector v7</strong>
+    <a href="/">Options Scanner</a>
+    <a href="/paper">Options Paper</a>
+    <a href="/funding">Funding Scanner</a>
+    <a href="/funding-paper">Funding Paper</a>
+    <a href="/orderflow" class="act">Order Flow Backtest</a>
+    <a href="/live">Live Vault</a>
+  </div>
+  <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#cbd5e1;cursor:pointer">
+    <input type="checkbox" id="beginnerToggle" checked> Beginner Guide Mode
+  </label>
+</div>
+
+<div class="wrap">
+  <div class="card">
+    <div class="row">
+      <div class="fld">
+        <label>Symbol (Bybit Perp)</label>
+        <select id="sym"><option>BTCUSDT</option><option>ETHUSDT</option><option>SOLUSDT</option></select>
+      </div>
+      <div class="fld">
+        <label>Lookback Days</label>
+        <select id="days"><option value="7">7 Days</option><option value="14" selected>14 Days</option><option value="30">30 Days</option><option value="60">60 Days</option></select>
+      </div>
+      <div class="fld">
+        <label>Starting Capital</label>
+        <input id="cap" type="number" value="10000" style="width:105px">
+      </div>
+      <div class="fld">
+        <label>Display Currency</label>
+        <select id="curr"><option value="USD">USDT ($)</option><option value="INR">INR (₹ @85)</option></select>
+      </div>
+      <div class="fld">
+        <label>Risk / Trade %</label>
+        <input id="risk" type="number" step="0.25" value="1.0" style="width:80px">
+      </div>
+      <div class="fld">
+        <label>Max Leverage</label>
+        <select id="lev"><option value="1">1x</option><option value="2" selected>2x</option><option value="3">3x</option></select>
+      </div>
+      <div class="fld">
+        <label>Fees &amp; Slippage (RT)</label>
+        <select id="fee">
+          <option value="0.0013">Taker + Slip (0.13%)</option>
+          <option value="0.00075">Maker Entry (0.075%)</option>
+          <option value="0">Zero Fees (0%)</option>
+        </select>
+      </div>
+      <div class="fld">
+        <label>SL / TP / Vol Mult</label>
+        <div style="display:flex;gap:4px">
+          <input id="slm" type="number" step="0.1" value="1.0" style="width:52px" title="Stop-Loss ATR Multiplier">
+          <input id="tpm" type="number" step="0.1" value="1.0" style="width:52px" title="Take-Profit ATR Multiplier">
+          <input id="volm" type="number" step="0.1" value="1.5" style="width:52px" title="Volume Spike Multiplier">
+        </div>
+      </div>
+      <button class="btn btn-s" id="syncBtn">1. Sync Tick Data</button>
+      <button class="btn btn-p" id="runBtn">2. Run Backtest</button>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;font-size:12px;color:var(--mut)">
+      <span id="cacheBadge">Checking cached tick data...</span>
+      <span id="syncStatus"></span>
+    </div>
+    <div class="prog" id="syncBar"><div id="syncFill"></div></div>
+    <div class="guide">Step 1 downloads real tick-by-tick Buy/Sell trades from Bybit's public archive (cached locally). Step 2 tests your 2 raw webinar setups head-to-head against 4 institutional Multi-Timeframe (MTF) order-flow strategies net of real fees.</div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin:0 0 6px">Strategy Comparison Leaderboard <span id="rangeTag" style="font-size:12px;color:var(--mut);font-weight:400"></span></h3>
+    <div class="guide">Click any strategy row below to inspect its exact equity curve, drawdown, average win/loss, and individual trades. Watch for "Killed by Fees" — strategies that win gross but bleed after real exchange costs.</div>
+    <div style="overflow-x:auto">
+      <table>
+        <thead>
+          <tr>
+            <th>Strategy</th>
+            <th>Verdict</th>
+            <th>Trades</th>
+            <th>Win %</th>
+            <th>PF<span class="q" title="Profit Factor = Gross Wins / Gross Losses. Above 1.5 is strong.">?</span></th>
+            <th>Gross PnL</th>
+            <th>Fees Paid</th>
+            <th>Net PnL</th>
+            <th>CAGR %<span class="q" title="Annualized compounded return rate.">?</span></th>
+            <th>Max DD %<span class="q" title="Worst peak-to-trough drop in account balance.">?</span></th>
+            <th>Sharpe<span class="q" title="Return per unit of volatility. >1.0 good, >2.0 institutional.">?</span></th>
+            <th>Calmar<span class="q" title="CAGR divided by Max Drawdown. Measures reward per unit of pain.">?</span></th>
+          </tr>
+        </thead>
+        <tbody id="lbBody">
+          <tr><td colspan="12" style="text-align:center;color:var(--mut);padding:18px">Click "1. Sync Tick Data" then "2. Run Backtest" to compare all 6 strategies.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card" id="detailSec" style="display:none">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+      <div>
+        <h3 style="margin:0" id="activeName">Strategy</h3>
+        <div style="font-size:12px;color:var(--mut)" id="activeDesc"></div>
+      </div>
+      <span id="activeBadge" class="pill p-muted">-</span>
+    </div>
+    <div class="grid4">
+      <div class="kcard"><h4>Profitability</h4><div id="kpiProf"></div></div>
+      <div class="kcard"><h4>Win / Loss Quality</h4><div id="kpiWL"></div></div>
+      <div class="kcard"><h4>Risk &amp; Drawdown</h4><div id="kpiRisk"></div></div>
+      <div class="kcard"><h4>Ratios &amp; Efficiency</h4><div id="kpiRatios"></div></div>
+    </div>
+  </div>
+
+  <div id="chartsSec" style="display:none">
+    <div class="grid2">
+      <div class="card">
+        <h4 style="margin:0 0 4px">Equity Curve vs. Buy &amp; Hold</h4>
+        <div class="guide">Blue = your strategy balance. Dashed gray = simply buying and holding the coin over the exact same period.</div>
+        <div class="ch"><canvas id="eqChart"></canvas></div>
+      </div>
+      <div class="card">
+        <h4 style="margin:0 0 4px">Underwater Drawdown (%)</h4>
+        <div class="guide">Shows how far below its highest balance the strategy fell at each moment — smaller, shorter red dips mean smoother sleep.</div>
+        <div class="ch"><canvas id="ddChart"></canvas></div>
+      </div>
+    </div>
+
+    <div class="grid2">
+      <div class="card">
+        <h4 style="margin:0 0 4px">All 6 Strategies Head-to-Head</h4>
+        <div class="guide">Compares every webinar and MTF strategy starting from the exact same balance so real winners separate from noise immediately.</div>
+        <div class="ch"><canvas id="allChart"></canvas></div>
+      </div>
+      <div class="card">
+        <h4 style="margin:0 0 4px">Gross Profit vs. Fee Drag &amp; Long/Short Split</h4>
+        <div class="guide">See how much exchange fees &amp; slippage take out of gross profit, plus whether the strategy performs better on Longs or Shorts.</div>
+        <div class="ch-sm"><canvas id="feeChart"></canvas></div>
+        <div id="lsBox" style="display:flex;gap:10px;margin-top:8px"></div>
+      </div>
+    </div>
+
+    <div class="grid2">
+      <div class="card">
+        <h4 style="margin:0 0 4px">Trade Return Distribution (%)</h4>
+        <div class="guide">Bars to the right of 0% are winning trades; bars to the left are stop-losses. Healthy strategies show tight left stops and wide right tails.</div>
+        <div class="ch-sm"><canvas id="histChart"></canvas></div>
+      </div>
+      <div class="card">
+        <h4 style="margin:0 0 4px">Profitability by Hour of Day (IST)</h4>
+        <div class="guide">Spot which Indian Time (IST) trading sessions generate profits vs. choppy hours you should filter out.</div>
+        <div class="ch-sm"><canvas id="hourChart"></canvas></div>
+      </div>
+    </div>
+
+    <div class="card" id="inspectCard" style="display:none;border-color:var(--blu)">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+        <h4 style="margin:0;color:var(--blu)" id="inspectTitle">Trade Visual Inspector</h4>
+        <button class="btn btn-s" onclick="document.getElementById('inspectCard').style.display='none'">Close</button>
+      </div>
+      <div id="inspectReason" class="guide" style="display:block;border-left-color:var(--grn)"></div>
+      <div id="candleBox" style="height:290px;width:100%"></div>
+      <div style="font-size:11px;color:var(--mut);margin:4px 0">1-Min Executed Order-Flow Delta (Green = Aggressive Buying, Red = Aggressive Selling)</div>
+      <div id="deltaBox" style="height:110px;width:100%"></div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+        <h4 style="margin:0">Trade Journal (IST)</h4>
+        <div style="display:flex;gap:8px;align-items:center">
+          <select id="tradeFilter">
+            <option value="ALL">All Trades</option>
+            <option value="WIN">Winners Only</option>
+            <option value="LOSS">Losers Only</option>
+            <option value="LONG">Longs Only</option>
+            <option value="SHORT">Shorts Only</option>
+          </select>
+          <a id="exportBtn" class="btn btn-s" href="/api/orderflow/export" style="text-decoration:none">Download CSV</a>
+        </div>
+      </div>
+      <div style="overflow-x:auto;max-height:380px">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th><th>Entry (IST)</th><th>Side</th><th>Entry</th><th>Exit</th>
+              <th>Reason</th><th>Hold</th><th>Gross</th><th>Fee</th><th>Net PnL</th><th>Chart</th>
+            </tr>
+          </thead>
+          <tbody id="tradeBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+let DATA=null, ACTIVE_KEY="mtf_ignition", CHARTS={}, POLL=null;
+const FX=()=>($("curr").value==="INR"?85:1);
+const SYM=()=>($("curr").value==="INR"?"₹":"$");
+const fmtM=v=>(v<0?"-":"")+SYM()+Math.abs(v*FX()).toLocaleString(undefined,{maximumFractionDigits:2});
+const cls=v=>v>0?"pos":(v<0?"neg":"");
+
+$("beginnerToggle").onchange=e=>document.body.classList.toggle("pro-mode",!e.target.checked);
+$("curr").onchange=()=>{if(DATA)renderAll();};
+$("tradeFilter").onchange=()=>{if(DATA)renderTrades();};
+
+async function loadStatus(){
+  const r=await (await fetch("/api/orderflow/status")).json();
+  const c=r.cached[$("sym").value]||{days:0};
+  $("cacheBadge").textContent=c.days?`Cached ${$("sym").value}: ${c.days} days (${c.start} → ${c.end})`:`No cached tick data for ${$("sym").value} yet — click "1. Sync Tick Data".`;
+  const s=r.sync||{};
+  $("syncStatus").textContent=s.msg||"";
+  if(s.running){
+    $("syncBar").style.display="block";
+    $("syncFill").style.width=(s.total?Math.round(100*s.done/s.total):5)+"%";
+    $("syncBtn").disabled=true;
+    if(!POLL)POLL=setInterval(loadStatus,2000);
+  }else{
+    $("syncBtn").disabled=false;
+    if(POLL){clearInterval(POLL);POLL=null;$("syncFill").style.width="100%";setTimeout(()=>$("syncBar").style.display="none",1200);}
+  }
+}
+
+$("sym").onchange=loadStatus;
+
+$("syncBtn").onclick=async()=>{
+  await fetch("/api/orderflow/sync",{
+    method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({symbol:$("sym").value,days:+$("days").value})
+  });
+  loadStatus();
+};
+
+$("runBtn").onclick=async()=>{
+  $("runBtn").disabled=true;$("runBtn").textContent="Running...";
+  try{
+    const res=await (await fetch("/api/orderflow/run",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({
+        symbol:$("sym").value,days:+$("days").value,capital:+$("cap").value,risk_pct:+$("risk").value,
+        leverage:+$("lev").value,fee_rt:+$("fee").value,sl_mult:+$("slm").value,tp_mult:+$("tpm").value,vol_mult:+$("volm").value
+      })
+    })).json();
+    if(!res.ok){alert(res.detail||"Backtest failed");return;}
+    DATA=res;
+    const keys=Object.keys(res.strategies);
+    ACTIVE_KEY=keys.sort((a,b)=>res.strategies[b].metrics.net_pnl-res.strategies[a].metrics.net_pnl)[0];
+    renderAll();
+  }finally{$("runBtn").disabled=false;$("runBtn").textContent="2. Run Backtest";}
+};
+
+function mkChart(id,cfg){if(CHARTS[id])CHARTS[id].destroy();CHARTS[id]=new Chart($(id),cfg);}
+function kv(l,v,tip="",c=""){return `<div class="kv"><span>${l}${tip?`<span class="q" title="${tip}">?</span>`:""}</span><strong class="${c}">${v}</strong></div>`;}
+
+function renderAll(){
+  $("rangeTag").textContent=`(${DATA.symbol} • ${DATA.bar_count.toLocaleString()} 1m footprint bars • ${DATA.start_ist} → ${DATA.end_ist} IST)`;
+  $("detailSec").style.display="block";$("chartsSec").style.display="block";
+  const rows=Object.values(DATA.strategies).sort((a,b)=>b.metrics.net_pnl-a.metrics.net_pnl);
+  $("lbBody").innerHTML=rows.map(s=>{
+    const m=s.metrics;
+    return `<tr class="click ${s.key===ACTIVE_KEY?'sel':''}" onclick="selectStrat('${s.key}')">
+      <td><strong>${s.name}</strong><div style="font-size:11px;color:var(--mut)">${s.group} • ${s.style}</div></td>
+      <td><span class="pill p-${m.verdict_color}">${m.verdict}</span></td>
+      <td>${m.trades}</td><td>${m.win_rate}%</td><td>${m.profit_factor}</td>
+      <td class="${cls(m.gross_pnl)}">${fmtM(m.gross_pnl)}</td><td>${fmtM(m.total_fees)}</td>
+      <td class="${cls(m.net_pnl)}">${fmtM(m.net_pnl)}</td>
+      <td class="${cls(m.cagr_pct)}">${m.cagr_pct}%</td><td class="neg">-${m.max_dd_pct}%</td>
+      <td class="${cls(m.sharpe)}">${m.sharpe}</td><td class="${cls(m.calmar)}">${m.calmar}</td></tr>`;
+  }).join("");
+  renderDetail();
+}
+
+window.selectStrat=k=>{ACTIVE_KEY=k;renderAll();};
+
+function renderDetail(){
+  const s=DATA.strategies[ACTIVE_KEY], m=s.metrics;
+  $("activeName").textContent=s.name;$("activeDesc").textContent=s.summary;
+  $("activeBadge").className="pill p-"+m.verdict_color;$("activeBadge").textContent=m.verdict;
+  $("exportBtn").href=`/api/orderflow/export?strategy=${ACTIVE_KEY}`;
+
+  $("kpiProf").innerHTML=kv("Net PnL",`${fmtM(m.net_pnl)} (${m.net_ret_pct}%)`,"Final profit after all fees/slippage",cls(m.net_pnl))
+    +kv("Gross PnL",fmtM(m.gross_pnl),"Profit before exchange fees",cls(m.gross_pnl))
+    +kv("Fees & Slippage",fmtM(-m.total_fees),"Total trading cost paid","neg")
+    +kv("CAGR (Annualized)",m.cagr_pct+"%","Compounded annual growth rate",cls(m.cagr_pct))
+    +kv("Profit Factor",m.profit_factor,"Gross Wins / Gross Losses (>1.5 strong)",m.profit_factor>=1.3?"pos":(m.profit_factor<1?"neg":""));
+
+  const pctBar=(m.avg_win+m.avg_loss)>0?Math.round(100*m.avg_win/(m.avg_win+m.avg_loss)):50;
+  $("kpiWL").innerHTML=kv("Win Rate",m.win_rate+"%","% of trades closed in profit")
+    +kv("Avg Winning Trade",fmtM(m.avg_win),"Average profit on winning trades","pos")
+    +kv("Avg Losing Trade",fmtM(-m.avg_loss),"Average loss on losing trades","neg")
+    +kv("Avg Win : Loss (R:R)",`${m.rr_ratio} : 1`,"Reward-to-risk ratio realized")
+    +kv("Best / Worst",`${fmtM(m.best_trade)} / ${fmtM(m.worst_trade)}`)
+    +`<div class="bar-bg" title="Green = Avg Win share vs Red = Avg Loss share"><div class="bar-fg" style="width:${pctBar}%"></div></div>`;
+
+  $("kpiRisk").innerHTML=kv("Max Drawdown",`-${m.max_dd_pct}% (${fmtM(-m.max_dd_amt)})`,"Worst peak-to-trough drop","neg")
+    +kv("Avg Drawdown",`-${m.avg_dd_pct}%`,"Typical underwater dip")
+    +kv("Longest DD",`${m.longest_dd_days} days`,"Longest time spent below peak equity")
+    +kv("Max Win Streak",m.max_win_streak)
+    +kv("Max Loss Streak",m.max_loss_streak,"",m.max_loss_streak>=6?"neg":"");
+
+  $("kpiRatios").innerHTML=kv("Sharpe Ratio",m.sharpe,"Return per unit of total volatility (>1 good)",cls(m.sharpe))
+    +kv("Calmar Ratio",m.calmar,"CAGR / Max Drawdown (>1.5 strong)",cls(m.calmar))
+    +kv("Sortino Ratio",m.sortino,"Like Sharpe, penalizing only downside drops",cls(m.sortino))
+    +kv("Expectancy / Trade",fmtM(m.expectancy),"Expected net PnL per trade",cls(m.expectancy))
+    +kv("Avg Hold Time",`${m.avg_hold_min} min`);
+
+  const eq=s.equity_curve, lbl=eq.map(p=>p.t), fx=FX();
+  const baseOpts={responsive:true,maintainAspectRatio:false,plugins:{legend:{labels:{color:"#cbd5e1",boxWidth:12}}},scales:{x:{ticks:{color:"#64748b",maxTicksLimit:8},grid:{color:"#1b2436"}},y:{ticks:{color:"#94a3b8"},grid:{color:"#1b2436"}}}};
+
+  mkChart("eqChart",{type:"line",data:{labels:lbl,datasets:[
+    {label:s.name,data:eq.map(p=>p.eq*fx),borderColor:"#38bdf8",backgroundColor:"rgba(56,189,248,.1)",fill:true,pointRadius:0,borderWidth:2},
+    {label:"Buy & Hold",data:eq.map(p=>p.bh*fx),borderColor:"#64748b",borderDash:[5,4],pointRadius:0,borderWidth:1.5}
+  ]},options:baseOpts});
+
+  mkChart("ddChart",{type:"line",data:{labels:lbl,datasets:[{label:"Drawdown %",data:eq.map(p=>p.dd),borderColor:"#ef4444",backgroundColor:"rgba(239,68,68,.2)",fill:true,pointRadius:0,borderWidth:1.5}]},options:baseOpts});
+
+  const cols=["#f43f5e","#f59e0b","#10b981","#38bdf8","#a855f7","#eab308"];
+  mkChart("allChart",{type:"line",data:{labels:lbl,datasets:Object.values(DATA.strategies).map((st,idx)=>({
+    label:st.name,data:st.equity_curve.map(p=>p.eq*fx),borderColor:cols[idx%cols.length],pointRadius:0,borderWidth:st.key===ACTIVE_KEY?2.8:1.4
+  }))},options:baseOpts});
+
+  mkChart("feeChart",{type:"bar",data:{labels:["Gross PnL","Fees & Slippage","Final Net PnL"],datasets:[{
+    label:SYM(),data:[m.gross_pnl*fx,-m.total_fees*fx,m.net_pnl*fx],
+    backgroundColor:[m.gross_pnl>=0?"#10b981":"#ef4444","#f59e0b",m.net_pnl>=0?"#38bdf8":"#ef4444"]
+  }]},options:{...baseOpts,plugins:{legend:{display:false}}}});
+
+  $("lsBox").innerHTML=`<div class="kcard" style="flex:1;padding:8px"><strong>Longs (${m.long_stats.n})</strong> • Win ${m.long_stats.wr}% • <span class="${cls(m.long_stats.pnl)}">${fmtM(m.long_stats.pnl)}</span></div>
+    <div class="kcard" style="flex:1;padding:8px"><strong>Shorts (${m.short_stats.n})</strong> • Win ${m.short_stats.wr}% • <span class="${cls(m.short_stats.pnl)}">${fmtM(m.short_stats.pnl)}</span></div>`;
+
+  const rets=s.trade_rets, bins=[-3,-2,-1.5,-1,-0.5,0,0.5,1,1.5,2,3], cnts=new Array(bins.length-1).fill(0);
+  rets.forEach(r=>{for(let j=0;j<bins.length-1;j++){if((r>=bins[j]&&r<bins[j+1])||(j===0&&r<bins[0])||(j===bins.length-2&&r>=bins[bins.length-1])){cnts[j]++;break;}}});
+  mkChart("histChart",{type:"bar",data:{labels:bins.slice(0,-1).map((b,j)=>`${b}..${bins[j+1]}%`),datasets:[{label:"Trades",data:cnts,backgroundColor:bins.slice(0,-1).map(b=>b>=0?"#10b981":"#ef4444")}]},options:{...baseOpts,plugins:{legend:{display:false}}}});
+
+  mkChart("hourChart",{type:"bar",data:{labels:Array.from({length:24},(_,h)=>String(h).padStart(2,"0")+":00"),datasets:[{label:"Net PnL",data:s.hourly_pnl.map(v=>v*fx),backgroundColor:s.hourly_pnl.map(v=>v>=0?"#10b981":"#ef4444")}]},options:{...baseOpts,plugins:{legend:{display:false}}}});
+
+  renderTrades();
+}
+
+function renderTrades(){
+  const s=DATA.strategies[ACTIVE_KEY], flt=$("tradeFilter").value;
+  const list=s.trades.filter(t=>flt==="ALL"||(flt==="WIN"&&t.net>0)||(flt==="LOSS"&&t.net<=0)||flt===t.side);
+  $("tradeBody").innerHTML=list.slice().reverse().map(t=>`<tr>
+    <td>${t.id}</td><td>${t.entry_ist}</td><td><span class="pill ${t.side==='LONG'?'p-green':'p-red'}">${t.side}</span></td>
+    <td>${t.entry_px}</td><td>${t.exit_px}</td><td>${t.exit_reason}</td><td>${t.hold_min}m</td>
+    <td class="${cls(t.gross)}">${fmtM(t.gross)}</td><td>${fmtM(t.fee)}</td><td class="${cls(t.net)}">${fmtM(t.net)}</td>
+    <td><button class="btn btn-s" style="padding:3px 8px" onclick="inspectTrade(${t.id})">Inspect</button></td></tr>`).join("")||'<tr><td colspan="11" style="text-align:center;color:var(--mut)">No trades match this filter.</td></tr>';
+}
+
+window.inspectTrade=async id=>{
+  const s=DATA.strategies[ACTIVE_KEY], t=s.trades.find(x=>x.id===id); if(!t)return;
+  $("inspectCard").style.display="block";$("inspectCard").scrollIntoView({behavior:"smooth"});
+  $("inspectTitle").textContent=`Trade #${t.id} • ${t.side} ${DATA.symbol} (${t.entry_ist} → ${t.exit_ist} IST) • Net ${fmtM(t.net)}`;
+  $("inspectReason").textContent=`Why this trade fired: ${t.reason} | Exited via ${t.exit_reason} after ${t.hold_min}m.`;
+  const w=await (await fetch(`/api/orderflow/trade-chart?symbol=${DATA.symbol}&entry_ts=${t.entry_ts}&exit_ts=${t.exit_ts}`)).json();
+  $("candleBox").innerHTML="";$("deltaBox").innerHTML="";
+  const opt={layout:{background:{color:"#0b0f19"},textColor:"#94a3b8"},grid:{vertLines:{color:"#1b2436"},horzLines:{color:"#1b2436"}},timeScale:{timeVisible:true,secondsVisible:false}};
+  const c1=LightweightCharts.createChart($("candleBox"),{...opt,width:$("candleBox").clientWidth||900,height:290});
+  const cs=c1.addCandlestickSeries({upColor:"#10b981",downColor:"#ef4444",borderVisible:false,wickUpColor:"#10b981",wickDownColor:"#ef4444"});
+  cs.setData(w.candles.map(c=>({time:c.time,open:c.open,high:c.high,low:c.low,close:c.close})));
+  const vw=c1.addLineSeries({color:"#38bdf8",lineWidth:1.5,title:"VWAP"});
+  vw.setData(w.candles.map(c=>({time:c.time,value:c.vwap})));
+  cs.createPriceLine({price:t.entry_px,color:"#38bdf8",lineWidth:1,title:"ENTRY"});
+  cs.createPriceLine({price:t.tp,color:"#10b981",lineWidth:1,lineStyle:2,title:"TP"});
+  cs.createPriceLine({price:t.sl,color:"#ef4444",lineWidth:1,lineStyle:2,title:"SL"});
+  if(w.pvp){
+    cs.createPriceLine({price:w.pvp.vah,color:"#f59e0b",lineWidth:1,lineStyle:3,title:"pVAH"});
+    cs.createPriceLine({price:w.pvp.poc,color:"#a855f7",lineWidth:1,lineStyle:3,title:"pPOC"});
+    cs.createPriceLine({price:w.pvp.val,color:"#f59e0b",lineWidth:1,lineStyle:3,title:"pVAL"});
+  }
+  cs.setMarkers([
+    {time:t.entry_ts+19800,position:t.side==="LONG"?"belowBar":"aboveBar",color:"#38bdf8",shape:t.side==="LONG"?"arrowUp":"arrowDown",text:t.side},
+    {time:t.exit_ts+19800,position:"aboveBar",color:t.net>=0?"#10b981":"#ef4444",shape:"circle",text:t.exit_reason}
+  ]);
+  c1.timeScale().fitContent();
+  const c2=LightweightCharts.createChart($("deltaBox"),{...opt,width:$("deltaBox").clientWidth||900,height:110});
+  const hs=c2.addHistogramSeries();
+  hs.setData(w.candles.map(c=>({time:c.time,value:c.delta,color:c.delta>=0?"#10b981":"#ef4444"})));
+  c2.timeScale().fitContent();
+};
+
+loadStatus();
+</script>
+</body>
+</html>
