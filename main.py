@@ -1,10 +1,11 @@
 """
 Gold Detector v7 — Modular Multi-Exchange Arbitrage Platform
 Pages:
-    /         -> Live Options Arbitrage Scanner + 24h IST ROI Session Tracker
-    /paper    -> Options Paper Trading Algo (1Cr, MARK/WORST_CASE, 5-min Graph)
-    /funding  -> Funding Rate Arbitrage Scanner & Paper Algo (4 Strategies, 10L)
-    /live     -> PIN-Protected Live Algo Trading Vault
+    /          -> Live Options Arbitrage Scanner + 24h IST ROI Session Tracker
+    /paper     -> Options Paper Trading Algo (1Cr, MARK/WORST_CASE, 5-min Graph)
+    /funding   -> Funding Rate Arbitrage Scanner & Paper Algo (4 Strategies, 10L)
+    /orderflow -> Order Flow Backtest Studio (6 Strategies, Real Tick Footprints)
+    /live      -> PIN-Protected Live Algo Trading Vault
 """
 
 import os
@@ -20,8 +21,10 @@ from funding.scanner import get_funding_scan
 from live_vault import LIVE_VAULT
 from options.paper_engine import PAPER_ENGINE
 from options.scanner import run_market_fetch
+from orderflow.router import router as orderflow_router
 
 app = FastAPI(title="Gold Detector v7 — Modular Arbitrage Platform")
+app.include_router(orderflow_router)
 TEMPLATES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
 
 

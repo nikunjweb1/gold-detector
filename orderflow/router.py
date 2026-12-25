@@ -1,0 +1,71 @@
+import os
+from typing import Any, Dict
+
+from fastapi import APIRouter, Body, Query
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+
+from orderflow.backtest_engine import get_trade_window, run_all_backtests, trades_to_csv
+from orderflow.data_builder import get_cached_summary, start_sync
+
+router = APIRouter()
+TEMPLATES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "templates")
+_LAST_RUN: Dict[str, Any] = {}
+
+
+@router.get("/orderflow", response_class=HTMLResponse)
+def orderflow_page() -> HTMLResponse:
+    path = os.path.join(TEMPLATES_DIR, "orderflow_backtest.html")
+    with open(path, "r", encoding="utf-8") as f:
+        return HTMLResponse(f.read())
+
+
+@router.get("/api/orderflow/status")
+def orderflow_status() -> JSONResponse:
+    return JSONResponse(get_cached_summary())
+
+
+@router.post("/api/orderflow/sync")
+def orderflow_sync(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+    sym = str(payload.get("symbol") or "BTCUSDT").upper()
+    days = int(payload.get("days") or 14)
+    started = start_sync(sym, days)
+    return JSONResponse({"started": started, **get_cached_summary()})
+
+
+@router.post("/api/orderflow/run")
+def orderflow_run(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+    sym = str(payload.get("symbol") or "BTCUSDT").upper()
+    days = int(payload.get("days") or 14)
+    cfg = {
+        "capital": float(payload.get("capital") or 10000),
+        "risk_pct": float(payload.get("risk_pct") or 1.0),
+        "leverage": float(payload.get("leverage") or 2.0),
+        "fee_rt": float(payload.get("fee_rt") if payload.get("fee_rt") is not None else 0.0013),
+        "sl_mult": float(payload.get("sl_mult") or 1.0),
+        "tp_mult": float(payload.get("tp_mult") or 1.0),
+        "vol_mult": float(payload.get("vol_mult") or 1.5),
+    }
+    res = run_all_backtests(sym, days, cfg)
+    if res.get("ok"):
+        _LAST_RUN["data"] = res
+    return JSONResponse(res)
+
+
+@router.get("/api/orderflow/trade-chart")
+def orderflow_trade_chart(
+    symbol: str = Query("BTCUSDT"),
+    entry_ts: int = Query(...),
+    exit_ts: int = Query(...),
+) -> JSONResponse:
+    return JSONResponse(get_trade_window(symbol, entry_ts, exit_ts))
+
+
+@router.get("/api/orderflow/export")
+def orderflow_export(strategy: str = Query("mtf_ignition")) -> PlainTextResponse:
+    strats = (_LAST_RUN.get("data") or {}).get("strategies") or {}
+    trades = (strats.get(strategy) or {}).get("trades") or []
+    return PlainTextResponse(
+        trades_to_csv(trades),
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename=orderflow_{strategy}_trades.csv"},
+    )
