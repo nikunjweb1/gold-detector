@@ -17,8 +17,22 @@ def _ist_str(ts: int) -> str:
     return datetime.fromtimestamp(ts + IST_OFFSET, tz=timezone.utc).strftime("%Y-%m-%d %H:%M")
 
 
-def load_bars(symbol: str, days: int = 30):
+def _ema_series(vals, period):
+    out = [None] * len(vals)
+    if len(vals) < period:
+        return out
+    k = 2.0 / (period + 1.0)
+    ema = sum(vals[:period]) / period
+    out[period - 1] = ema
+    for i in range(period, len(vals)):
+        ema = vals[i] * k + ema * (1.0 - k)
+        out[i] = ema
+    return out
+
+
+def load_bars(symbol: str, days: int = 30, tf_min: int = 15):
     sym = symbol.upper()
+    tf_min = tf_min if tf_min in (1, 5, 15, 30) else 15
     files = sorted(glob.glob(os.path.join(BARS_DIR, f"{sym}_*.parquet")))
     if not files:
         return []
@@ -26,51 +40,94 @@ def load_bars(symbol: str, days: int = 30):
         files = files[-days:]
     vp = json.load(open(VP_PATH, encoding="utf-8")) if os.path.exists(VP_PATH) else {}
     sql_files = "[" + ",".join("'" + f.replace("'", "''") + "'" for f in files) + "]"
+    tf_sec = tf_min * 60
     con = duckdb.connect(":memory:")
-    rows = con.execute(
-        f"SELECT ts,o,h,l,c,vol,bvol,svol,delta,pv,buy_imb,sell_imb,stk_buy,stk_sell "
-        f"FROM read_parquet({sql_files}) ORDER BY ts"
-    ).fetchall()
+    con.execute("SET memory_limit='250MB'; SET threads=1;")
+    if tf_min == 1:
+        rows = con.execute(
+            f"SELECT ts,o,h,l,c,vol,bvol,svol,delta,pv,buy_imb,sell_imb,stk_buy,stk_sell "
+            f"FROM read_parquet({sql_files}) ORDER BY ts"
+        ).fetchall()
+    else:
+        rows = con.execute(
+            f"""
+            SELECT
+                CAST(FLOOR(ts / {tf_sec}) * {tf_sec} AS BIGINT) AS bts,
+                arg_min(o, ts) AS o,
+                MAX(h) AS h,
+                MIN(l) AS l,
+                arg_max(c, ts) AS c,
+                SUM(vol) AS vol,
+                SUM(bvol) AS bvol,
+                SUM(svol) AS svol,
+                SUM(delta) AS delta,
+                SUM(pv) AS pv,
+                SUM(buy_imb) AS buy_imb,
+                SUM(sell_imb) AS sell_imb,
+                MAX(stk_buy) AS stk_buy,
+                MAX(stk_sell) AS stk_sell
+            FROM read_parquet({sql_files})
+            GROUP BY 1
+            ORDER BY 1
+            """
+        ).fetchall()
     con.close()
 
     bars, cur_day, prev_day = [], None, None
     cum_pv = cum_v = cvd = 0.0
+    cum_p2v = 0.0
     for i, r in enumerate(rows):
         ts, o, h, l, c, vol, bvol, svol, delta, pv, bi, si, sb, ss = r
         d_str = datetime.fromtimestamp(ts, tz=timezone.utc).date().isoformat()
         if d_str != cur_day:
             prev_day, cur_day = cur_day, d_str
-            cum_pv = cum_v = cvd = 0.0
+            cum_pv = cum_v = cum_p2v = cvd = 0.0
         cum_pv += pv
         cum_v += vol
+        cum_p2v += (c * c) * vol
         cvd += delta
         vwap = cum_pv / cum_v if cum_v > 0 else c
+        var_vwap = max(0.0, (cum_p2v / cum_v) - (vwap * vwap)) if cum_v > 0 else 0.0
+        std_vwap = math.sqrt(var_vwap)
         tr = max(h - l, abs(h - rows[i - 1][4]), abs(l - rows[i - 1][4])) if i > 0 else (h - l)
         bars.append({
             "ts": int(ts), "day": d_str, "o": o, "h": h, "l": l, "c": c, "vol": vol,
-            "delta": delta, "cvd": cvd, "vwap": vwap, "tr": tr, "sb": sb, "ss": ss,
+            "delta": delta, "cvd": cvd, "vwap": vwap,
+            "vwap_up": vwap + 1.8 * std_vwap if std_vwap > 0 else None,
+            "vwap_dn": vwap - 1.8 * std_vwap if std_vwap > 0 else None,
+            "tr": tr, "bi": bi, "si": si, "sb": sb, "ss": ss,
             "pvp": vp.get(f"{sym}|{prev_day}") if prev_day else None,
         })
+
+    # Causal 1H-equivalent EMAs & swing windows scaled to execution TF
+    closes = [b["c"] for b in bars]
+    bars_per_hr = max(1, 60 // tf_min)
+    ema_fast = _ema_series(closes, max(8, 8 * bars_per_hr))
+    ema_slow = _ema_series(closes, max(21, 21 * bars_per_hr))
+    sw_win = max(12, 6 * bars_per_hr)
+    cvd_win = max(3, min(15, 60 // tf_min))
 
     for i, b in enumerate(bars):
         w20 = bars[max(0, i - 19):i + 1]
         b["atr"] = sum(x["tr"] for x in w20[-14:]) / min(14, len(w20))
         b["vma"] = sum(x["vol"] for x in w20) / len(w20)
         b["dabs"] = sum(abs(x["delta"]) for x in w20) / len(w20)
-        b["cvd15"] = (
-            b["cvd"] - bars[i - 15]["cvd"]
-            if i >= 15 and bars[i - 15]["day"] == b["day"]
-            else 0.0
+        b["ema_fast"] = ema_fast[i]
+        b["ema_slow"] = ema_slow[i]
+        b["cvd_slope"] = (
+            b["cvd"] - bars[i - cvd_win]["cvd"]
+            if i >= cvd_win and bars[i - cvd_win]["day"] == b["day"]
+            else b["delta"]
         )
-        w30 = bars[max(0, i - 29):i + 1]
-        sv30 = sum(x["vol"] for x in w30)
-        b["vpin"] = sum(abs(x["delta"]) for x in w30) / sv30 if sv30 > 0 else 0.0
-        if i >= 240:
-            p4 = bars[i - 240:i]
-            b["hi4"] = max(x["h"] for x in p4)
-            b["lo4"] = min(x["l"] for x in p4)
+        w20v = bars[max(0, i - 19):i + 1]
+        sv = sum(x["vol"] for x in w20v)
+        b["vpin"] = sum(abs(x["delta"]) for x in w20v) / sv if sv > 0 else 0.0
+        if i >= sw_win:
+            ps = bars[i - sw_win:i]
+            b["hi_sw"] = max(x["h"] for x in ps)
+            b["lo_sw"] = min(x["l"] for x in ps)
         else:
-            b["hi4"] = b["lo4"] = None
+            b["hi_sw"] = b["lo_sw"] = None
     return bars
 
 
@@ -199,26 +256,37 @@ def simulate_strategy(bars, strat_key: str, cfg: dict):
     risk_pct = float(cfg["risk_pct"]) / 100.0
     max_lev = float(cfg["leverage"])
     fee_rt = float(cfg["fee_rt"])
+    tf_min = int(cfg.get("tf_min") or 15)
+    use_trail = bool(cfg.get("use_trail", True))
+    cooldown_bars = int(cfg.get("cooldown") if cfg.get("cooldown") is not None else 4)
+
+    warmup = max(25, (240 // tf_min) + 1)
+    if len(bars) <= warmup + 2:
+        return {"metrics": _compute_metrics([], {}, [], start_cap), "equity_curve": [], "hourly_pnl": [0.0] * 24, "trade_rets": [], "trades": []}
+
     eq = start_cap
     pos = None
+    last_exit_i = -999
     trades, eq_pts, day_eq = [], [], {}
     hourly = [0.0] * 24
-    base_px = bars[241]["o"] if len(bars) > 241 else (bars[0]["o"] if bars else 1.0)
+    base_px = bars[warmup]["o"]
     pk = start_cap
+    sample_stride = max(1, (len(bars) - warmup) // 260)
 
-    for i in range(241, len(bars) - 1):
+    for i in range(warmup, len(bars) - 1):
         b = bars[i]
         if pos is not None:
-            side, ent_ts, ent_px, sl, tp, notional, exp_i, reason = pos
+            side, ent_ts, ent_px, sl, tp, init_dist, notional, exp_i, reason, be_done = pos
             hit_sl = (b["l"] <= sl) if side == 1 else (b["h"] >= sl)
             hit_tp = (b["h"] >= tp) if side == 1 else (b["l"] <= tp)
             exit_px, ex_why = None, None
             if hit_sl:
-                exit_px, ex_why = sl, "SL"
+                exit_px, ex_why = sl, ("TRAIL/BE" if be_done else "SL")
             elif hit_tp:
                 exit_px, ex_why = tp, "TP"
             elif i >= exp_i:
                 exit_px, ex_why = b["c"], "TIME"
+
             if exit_px is not None:
                 gross = side * (exit_px - ent_px) / ent_px * notional
                 fee = notional * fee_rt
@@ -246,21 +314,50 @@ def simulate_strategy(bars, strat_key: str, cfg: dict):
                     "reason": reason,
                 })
                 pos = None
+                last_exit_i = i
+            elif use_trail:
+                # Breakeven at +1.2R, trail at 1.4*ATR beyond +1.8R
+                fav = (b["h"] - ent_px) if side == 1 else (ent_px - b["l"])
+                new_sl = sl
+                new_be = be_done
+                if fav >= 1.2 * init_dist:
+                    be_px = ent_px * (1.0 + side * max(fee_rt * 1.15, 0.0005))
+                    if (side == 1 and be_px > new_sl) or (side == -1 and be_px < new_sl):
+                        new_sl = be_px
+                        new_be = True
+                if fav >= 1.8 * init_dist and b["atr"] > 0:
+                    tr_px = (b["c"] - 1.4 * b["atr"]) if side == 1 else (b["c"] + 1.4 * b["atr"])
+                    if (side == 1 and tr_px > new_sl) or (side == -1 and tr_px < new_sl):
+                        new_sl = tr_px
+                        new_be = True
+                pos = (side, ent_ts, ent_px, new_sl, tp, init_dist, notional, exp_i, reason, new_be)
 
-        if pos is None:
+        if pos is None and (i - last_exit_i) >= cooldown_bars:
             sig = fn(bars, i, cfg)
             if sig is not None:
-                side, sl_m, tp_m, hold, reason = sig
+                side, sl_m, tp_m, hold, custom_sl, reason = sig
                 ent = bars[i + 1]["o"]
-                dist = max(b["atr"] * sl_m, ent * 0.0012)
-                sl = ent - side * dist
-                tp = ent + side * max(b["atr"] * tp_m, dist * 1.5)
-                notional = min((eq * risk_pct) / (dist / ent), eq * max_lev)
-                pos = (side, bars[i + 1]["ts"], ent, sl, tp, notional, i + hold, reason)
+                # Fee-aware stop floor: never let SL be smaller than 3x round-trip fee
+                min_sl_pct = max(0.0035, fee_rt * 3.0)
+                if custom_sl is not None and ((side == 1 and custom_sl < ent) or (side == -1 and custom_sl > ent)):
+                    dist = max(abs(ent - custom_sl), ent * min_sl_pct)
+                else:
+                    dist = max(b["atr"] * sl_m, ent * min_sl_pct)
+                tp_dist = max(b["atr"] * tp_m, dist * 2.0)
+                # Fee-edge guardrail: require target >= 6x round-trip fee so fees don't eat edge
+                if fee_rt > 0 and (tp_dist / ent) < (fee_rt * 6.0):
+                    pass
+                else:
+                    sl = ent - side * dist
+                    tp = ent + side * tp_dist
+                    # Include fee buffer inside risk sizing so a 1% risk trade truly risks ~1% net
+                    eff_risk_pct = (dist / ent) + fee_rt
+                    notional = min((eq * risk_pct) / eff_risk_pct, eq * max_lev)
+                    pos = (side, bars[i + 1]["ts"], ent, sl, tp, dist, notional, i + hold, reason, False)
 
         if eq > pk:
             pk = eq
-        if i % 30 == 0 or i == len(bars) - 2:
+        if (i - warmup) % sample_stride == 0 or i == len(bars) - 2:
             bh = start_cap * (b["c"] / base_px)
             dd_pct = -100.0 * (pk - eq) / pk if pk > 0 else 0.0
             eq_pts.append({
@@ -272,14 +369,10 @@ def simulate_strategy(bars, strat_key: str, cfg: dict):
             })
         day_eq[b["day"]] = eq
 
-    step = max(1, len(eq_pts) // 260)
-    sampled = eq_pts[::step]
-    if eq_pts and sampled[-1] != eq_pts[-1]:
-        sampled.append(eq_pts[-1])
     m = _compute_metrics(trades, day_eq, eq_pts, start_cap)
     return {
         "metrics": m,
-        "equity_curve": sampled,
+        "equity_curve": eq_pts,
         "hourly_pnl": [round(x, 2) for x in hourly],
         "trade_rets": [t["ret_pct"] for t in trades],
         "trades": trades,
@@ -287,8 +380,10 @@ def simulate_strategy(bars, strat_key: str, cfg: dict):
 
 
 def run_all_backtests(symbol: str, days: int, cfg: dict):
-    bars = load_bars(symbol, days=days)
-    if len(bars) < 260:
+    tf_min = int(cfg.get("tf_min") or 15)
+    bars = load_bars(symbol, days=days, tf_min=tf_min)
+    min_bars = max(40, (240 // tf_min) + 10)
+    if len(bars) < min_bars:
         return {
             "ok": False,
             "detail": f"Need at least 2 days of cached tick data for {symbol}. Click '1. Sync Tick Data' first.",
@@ -300,6 +395,7 @@ def run_all_backtests(symbol: str, days: int, cfg: dict):
     return {
         "ok": True,
         "symbol": symbol.upper(),
+        "tf_min": tf_min,
         "bar_count": len(bars),
         "start_ist": _ist_str(bars[0]["ts"]),
         "end_ist": _ist_str(bars[-1]["ts"]),
@@ -307,9 +403,11 @@ def run_all_backtests(symbol: str, days: int, cfg: dict):
     }
 
 
-def get_trade_window(symbol: str, entry_ts: int, exit_ts: int):
-    bars = load_bars(symbol, days=90)
-    lo_ts, hi_ts = entry_ts - 3600, exit_ts + 2400
+def get_trade_window(symbol: str, entry_ts: int, exit_ts: int, tf_min: int = 15):
+    tf_min = tf_min if tf_min in (1, 5, 15, 30) else 15
+    bars = load_bars(symbol, days=90, tf_min=tf_min)
+    pad = max(3600, tf_min * 60 * 35)
+    lo_ts, hi_ts = entry_ts - pad, exit_ts + pad // 2
     win = [b for b in bars if lo_ts <= b["ts"] <= hi_ts][:240]
     pvp = next((b["pvp"] for b in win if b["ts"] >= entry_ts and b["pvp"]), None)
     return {

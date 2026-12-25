@@ -35,15 +35,18 @@ def orderflow_sync(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
 @router.post("/api/orderflow/run")
 def orderflow_run(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
     sym = str(payload.get("symbol") or "BTCUSDT").upper()
-    days = int(payload.get("days") or 14)
+    days = int(payload.get("days") or 30)
     cfg = {
+        "tf_min": int(payload.get("tf_min") or 15),
         "capital": float(payload.get("capital") or 10000),
         "risk_pct": float(payload.get("risk_pct") or 1.0),
         "leverage": float(payload.get("leverage") or 2.0),
-        "fee_rt": float(payload.get("fee_rt") if payload.get("fee_rt") is not None else 0.0013),
+        "fee_rt": float(payload.get("fee_rt") if payload.get("fee_rt") is not None else 0.00075),
         "sl_mult": float(payload.get("sl_mult") or 1.0),
         "tp_mult": float(payload.get("tp_mult") or 1.0),
-        "vol_mult": float(payload.get("vol_mult") or 1.5),
+        "vol_mult": float(payload.get("vol_mult") or 1.6),
+        "cooldown": int(payload.get("cooldown") if payload.get("cooldown") is not None else 4),
+        "use_trail": bool(payload.get("use_trail", True)),
     }
     res = run_all_backtests(sym, days, cfg)
     if res.get("ok"):
@@ -56,8 +59,9 @@ def orderflow_trade_chart(
     symbol: str = Query("BTCUSDT"),
     entry_ts: int = Query(...),
     exit_ts: int = Query(...),
+    tf_min: int = Query(15),
 ) -> JSONResponse:
-    return JSONResponse(get_trade_window(symbol, entry_ts, exit_ts))
+    return JSONResponse(get_trade_window(symbol, entry_ts, exit_ts, tf_min=tf_min))
 
 
 @router.get("/api/orderflow/export")
