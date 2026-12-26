@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Order Flow Backtest Studio v2 — Gold Detector</title>
+<title>Order Flow Backtest &amp; Auto-Optimizer Studio v3 — Gold Detector</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 <style>
@@ -77,21 +77,35 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
   <div class="card">
     <div class="row">
       <div class="fld">
-        <label>Symbol (Bybit Perp)</label>
+        <label>Symbol</label>
         <select id="sym"><option>BTCUSDT</option><option>ETHUSDT</option><option>SOLUSDT</option></select>
+      </div>
+      <div class="fld">
+        <label>Data Engine<span class="q" title="Fast 1m uses Binance Futures 1m klines with exact Taker Buy/Sell Volume (1-2 years in ~20s). Tick uses Bybit raw trades for exact diagonal footprints (up to 90d).">?</span></label>
+        <select id="src">
+          <option value="fast_1m" selected>Fast 1m Delta (1–2 Yr)</option>
+          <option value="tick">Tick Footprint (Exact)</option>
+        </select>
       </div>
       <div class="fld">
         <label>Execution TF</label>
         <select id="tf">
           <option value="15" selected>15m (Recommended)</option>
           <option value="30">30m (Swing)</option>
+          <option value="60">1H (High Stability)</option>
           <option value="5">5m (Active)</option>
           <option value="1">1m (High-Freq)</option>
         </select>
       </div>
       <div class="fld">
-        <label>Lookback Days</label>
-        <select id="days"><option value="14">14 Days</option><option value="30">30 Days</option><option value="60" selected>60 Days</option></select>
+        <label>Lookback Period</label>
+        <select id="days">
+          <option value="30">30 Days</option>
+          <option value="60">60 Days</option>
+          <option value="180">6 Months (180d)</option>
+          <option value="365" selected>1 Year (365d)</option>
+          <option value="730">2 Years (730d)</option>
+        </select>
       </div>
       <div class="fld">
         <label>Starting Capital</label>
@@ -130,7 +144,7 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
       <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:#cbd5e1;padding-bottom:7px;cursor:pointer" title="Moves SL to Breakeven at +1.2R and trails ATR beyond +1.8R">
         <input type="checkbox" id="trail" checked> BE + Trail
       </label>
-      <button class="btn btn-s" id="syncBtn">1. Sync Tick Data</button>
+      <button class="btn btn-s" id="syncBtn">1. Sync Data</button>
       <button class="btn btn-p" id="runBtn">2. Run Backtest</button>
     </div>
     <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;font-size:12px;color:var(--mut)">
@@ -138,7 +152,87 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
       <span id="syncStatus"></span>
     </div>
     <div class="prog" id="syncBar"><div id="syncFill"></div></div>
-    <div class="guide">v2 Engine aggregates your cached real 1m footprint ticks into clean 5m/15m/30m bars (no re-download needed), enforces fee-aware stop floors &amp; cooldowns, and adds Breakeven + ATR Trailing Stops so exchange fees stop eating your gross edge.</div>
+    <div class="guide">Choose <strong>Fast 1m Delta</strong> to download 1–2 full years of real Buy/Sell volume candles in ~20 seconds (ideal for long-term ROI &amp; stability optimization), or switch to <strong>Tick Footprint</strong> for exact diagonal 300% footprint verification on 30–60 days.</div>
+  </div>
+
+
+  <div class="card" style="border-color:#2c3f66">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+      <div>
+        <h3 style="margin:0;color:var(--blu)">Auto-Setup Finder (Per-Strategy Multi-Objective Optimizer)</h3>
+        <div style="font-size:12px;color:var(--mut)">Searches timeframes, SL/TP, Volume, Cooldown &amp; Trailing stops independently for each of the 6 strategies and validates on unseen Out-of-Sample data.</div>
+      </div>
+      <span id="optSummaryPill" class="pill p-muted">Ready</span>
+    </div>
+    <div class="row">
+      <div class="fld">
+        <label>Min CAGR %<span class="q" title="Minimum annualized return required to pass.">?</span></label>
+        <input id="optCagr" type="number" step="5" value="15" style="width:86px">
+      </div>
+      <div class="fld">
+        <label>Max DD % Limit<span class="q" title="Maximum allowed drawdown (e.g. 15 means reject anything worse than -15%).">?</span></label>
+        <input id="optDd" type="number" step="1" value="15" style="width:86px">
+      </div>
+      <div class="fld">
+        <label>Min Sharpe<span class="q" title="Minimum Sharpe ratio required (>1.0 good).">?</span></label>
+        <input id="optSharpe" type="number" step="0.1" value="1.0" style="width:82px">
+      </div>
+      <div class="fld">
+        <label>Min Calmar<span class="q" title="Minimum Calmar ratio (CAGR / Max DD) required.">?</span></label>
+        <input id="optCalmar" type="number" step="0.1" value="1.0" style="width:82px">
+      </div>
+      <div class="fld">
+        <label>Min Trades<span class="q" title="Filters out 1–3 trade lucky flukes.">?</span></label>
+        <input id="optTrades" type="number" step="1" value="10" style="width:76px">
+      </div>
+      <div class="fld">
+        <label>Optimize Priority</label>
+        <select id="optObj">
+          <option value="balanced" selected>Balanced (All 4 Metrics)</option>
+          <option value="sharpe">Highest Sharpe</option>
+          <option value="calmar">Highest Calmar</option>
+          <option value="cagr">Highest CAGR</option>
+          <option value="low_dd">Lowest Drawdown</option>
+        </select>
+      </div>
+      <div class="fld">
+        <label>Search Depth</label>
+        <select id="optMode">
+          <option value="fast" selected>Fast (~216/strat)</option>
+          <option value="deep">Deep (~324/strat)</option>
+        </select>
+      </div>
+      <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:#cbd5e1;padding-bottom:7px;cursor:pointer" title="Splits history 70% Train / 30% Unseen Out-of-Sample to catch overfit setups">
+        <input type="checkbox" id="optWfo" checked> 70/30 Walk-Forward Check
+      </label>
+      <button class="btn btn-p" id="optBtn" style="background:var(--grn);color:#031b12">Auto-Find Best Setups</button>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;font-size:12px;color:var(--mut)">
+      <span id="optStatus">Set your CAGR, Max DD, Sharpe &amp; Calmar targets and click "Auto-Find Best Setups".</span>
+    </div>
+    <div class="prog" id="optBar"><div id="optFill" style="background:var(--grn)"></div></div>
+    <div class="guide">Anti-Overfitting Shield: Every setup is also verified on the final 30% of data it was NOT tuned on. Look for <strong>Passed + OOS Verified</strong> — click <strong>Apply &amp; Run</strong> to load that exact setup into all charts below.</div>
+    <div id="optTableWrap" style="overflow-x:auto;display:none;margin-top:8px">
+      <table>
+        <thead>
+          <tr>
+            <th>Strategy</th>
+            <th>Status</th>
+            <th>Best Setup Found (TF / SL / TP / Vol / CD / Trail)</th>
+            <th>Passing</th>
+            <th>Trades</th>
+            <th>Win %</th>
+            <th>CAGR %</th>
+            <th>Max DD %</th>
+            <th>Sharpe</th>
+            <th>Calmar</th>
+            <th>OOS 30% Check</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody id="optBody"></tbody>
+      </table>
+    </div>
   </div>
 
   <div class="card">
@@ -280,8 +374,11 @@ $("tradeFilter").onchange=()=>{if(DATA)renderTrades();};
 
 async function loadStatus(){
   const r=await (await fetch("/api/orderflow/status")).json();
-  const c=r.cached[$("sym").value]||{days:0};
-  $("cacheBadge").textContent=c.days?`Cached ${$("sym").value}: ${c.days} days (${c.start} → ${c.end})`:`No cached tick data for ${$("sym").value} yet — click "1. Sync Tick Data".`;
+  const src=$("src").value;
+  const bucket=src==="tick"?(r.cached_tick||r.cached):(r.cached_fast||{});
+  const c=bucket[$("sym").value]||{days:0};
+  const lbl=src==="tick"?"Tick Footprint":"Fast 1m Delta";
+  $("cacheBadge").textContent=c.days?`Cached [${lbl}] ${$("sym").value}: ~${c.days} days (${c.start} → ${c.end})`:`No cached [${lbl}] data for ${$("sym").value} yet — click "1. Sync Data".`;
   const s=r.sync||{};
   $("syncStatus").textContent=s.msg||"";
   if(s.running){
@@ -296,11 +393,12 @@ async function loadStatus(){
 }
 
 $("sym").onchange=loadStatus;
+$("src").onchange=loadStatus;
 
 $("syncBtn").onclick=async()=>{
   await fetch("/api/orderflow/sync",{
     method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({symbol:$("sym").value,days:+$("days").value})
+    body:JSON.stringify({symbol:$("sym").value,days:+$("days").value,source:$("src").value})
   });
   loadStatus();
 };
@@ -311,7 +409,7 @@ $("runBtn").onclick=async()=>{
     const res=await (await fetch("/api/orderflow/run",{
       method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({
-        symbol:$("sym").value,tf_min:+$("tf").value,days:+$("days").value,capital:+$("cap").value,
+        symbol:$("sym").value,source:$("src").value,tf_min:+$("tf").value,days:+$("days").value,capital:+$("cap").value,
         risk_pct:+$("risk").value,leverage:+$("lev").value,fee_rt:+$("fee").value,
         sl_mult:+$("slm").value,tp_mult:+$("tpm").value,vol_mult:+$("volm").value,
         cooldown:+$("cd").value,use_trail:$("trail").checked
@@ -427,7 +525,7 @@ window.inspectTrade=async id=>{
   $("inspectCard").style.display="block";$("inspectCard").scrollIntoView({behavior:"smooth"});
   $("inspectTitle").textContent=`Trade #${t.id} • ${t.side} ${DATA.symbol} (${t.entry_ist} → ${t.exit_ist} IST) • Net ${fmtM(t.net)}`;
   $("inspectReason").textContent=`Why this trade fired: ${t.reason} | Exited via ${t.exit_reason} after ${t.hold_min}m.`;
-  const w=await (await fetch(`/api/orderflow/trade-chart?symbol=${DATA.symbol}&entry_ts=${t.entry_ts}&exit_ts=${t.exit_ts}&tf_min=${DATA.tf_min||15}`)).json();
+  const w=await (await fetch(`/api/orderflow/trade-chart?symbol=${DATA.symbol}&entry_ts=${t.entry_ts}&exit_ts=${t.exit_ts}&tf_min=${DATA.tf_min||15}&source=${DATA.source||"fast_1m"}`)).json();
   $("candleBox").innerHTML="";$("deltaBox").innerHTML="";
   const opt={layout:{background:{color:"#0b0f19"},textColor:"#94a3b8"},grid:{vertLines:{color:"#1b2436"},horzLines:{color:"#1b2436"}},timeScale:{timeVisible:true,secondsVisible:false}};
   const c1=LightweightCharts.createChart($("candleBox"),{...opt,width:$("candleBox").clientWidth||900,height:290});
@@ -455,6 +553,114 @@ window.inspectTrade=async id=>{
 };
 
 loadStatus();
+
+let OPT_POLL=null, OPT_RES=null;
+
+async function pollOpt(){
+  const r=await (await fetch("/api/orderflow/optimize/status")).json();
+  $("optStatus").textContent=r.msg||"";
+  if(r.running){
+    $("optBtn").disabled=true;
+    $("optSummaryPill").className="pill p-blue";
+    $("optSummaryPill").textContent="Optimizing...";
+    $("optBar").style.display="block";
+    $("optFill").style.width=(r.total?Math.round(100*r.done/r.total):5)+"%";
+    if(!OPT_POLL)OPT_POLL=setInterval(pollOpt,1200);
+  }else{
+    $("optBtn").disabled=false;
+    if(OPT_POLL){clearInterval(OPT_POLL);OPT_POLL=null;$("optFill").style.width="100%";setTimeout(()=>$("optBar").style.display="none",1200);}
+    if(r.error){
+      $("optSummaryPill").className="pill p-red";
+      $("optSummaryPill").textContent="Error";
+    }else if(r.result && r.result.ok){
+      OPT_RES=r.result;
+      renderOptResult(OPT_RES);
+    }
+  }
+}
+
+$("optBtn").onclick=async()=>{
+  $("optBtn").disabled=true;
+  $("optStatus").textContent="Launching per-strategy optimizer...";
+  await fetch("/api/orderflow/optimize",{
+    method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({
+      symbol:$("sym").value,source:$("src").value,days:+$("days").value,capital:+$("cap").value,
+      risk_pct:+$("risk").value,leverage:+$("lev").value,fee_rt:+$("fee").value,
+      min_cagr:+$("optCagr").value,max_dd:+$("optDd").value,
+      min_sharpe:+$("optSharpe").value,min_calmar:+$("optCalmar").value,
+      min_trades:+$("optTrades").value,objective:$("optObj").value,
+      mode:$("optMode").value,use_wfo:$("optWfo").checked
+    })
+  });
+  pollOpt();
+};
+
+function renderOptResult(res){
+  $("optTableWrap").style.display="block";
+  const passedStrats=res.strategies.filter(s=>s.best&&s.best.passed).length;
+  $("optSummaryPill").className=passedStrats>0?"pill p-green":"pill p-amber";
+  $("optSummaryPill").textContent=`${passedStrats}/${res.strategies.length} Passed • ${res.total_evals} runs in ${res.elapsed_sec}s`;
+
+  $("optBody").innerHTML=res.strategies.map((s,idx)=>{
+    const b=s.best;
+    if(!b)return `<tr><td><strong>${s.name}</strong></td><td colspan="11" style="text-align:center;color:var(--mut)">No data</td></tr>`;
+    const p=b.params, m=b.metrics, oos=b.oos_metrics;
+    const setupStr=`<strong>${p.tf_min}m</strong> | SL ${p.sl_mult} | TP ${p.tp_mult} | Vol ${p.vol_mult} | CD ${p.cooldown} | ${p.use_trail?"Trail ON":"Trail OFF"}`;
+    const failHint=b.fails&&b.fails.length?`<div style="font-size:10px;color:var(--amb)">Closest miss: ${b.fails.join(", ")}</div>`:"";
+    let oosHtml=`<span class="pill p-muted">${b.wfo_status}</span>`;
+    if(oos){
+      const oCls=b.wfo_status==="OOS Verified"?"p-green":(b.wfo_status==="Overfit Risk"?"p-red":"p-amber");
+      oosHtml=`<span class="pill ${oCls}">${b.wfo_status}</span><div style="font-size:10px;color:var(--mut)">Sh ${oos.sharpe} • ${fmtM(oos.net_pnl)}</div>`;
+    }
+    return `<tr>
+      <td><strong>${s.name}</strong><div style="font-size:11px;color:var(--mut)">${s.group} • ${s.style}</div></td>
+      <td><span class="pill p-${s.status_color}">${s.status}</span>${failHint}</td>
+      <td style="text-align:left;font-size:11px">${setupStr}</td>
+      <td>${s.passing_count}/${s.tested_setups}</td>
+      <td>${m.trades}</td>
+      <td>${m.win_rate}%</td>
+      <td class="${cls(m.cagr_pct)}">${m.cagr_pct}%</td>
+      <td class="neg">-${m.max_dd_pct}%</td>
+      <td class="${cls(m.sharpe)}">${m.sharpe}</td>
+      <td class="${cls(m.calmar)}">${m.calmar}</td>
+      <td>${oosHtml}</td>
+      <td><button class="btn btn-p" style="padding:4px 9px;font-size:11px" onclick="applyOptSetup(${idx})">Apply &amp; Run</button></td>
+    </tr>`;
+  }).join("");
+}
+
+window.applyOptSetup=async idx=>{
+  if(!OPT_RES)return;
+  const s=OPT_RES.strategies[idx];
+  if(!s||!s.best)return;
+  const p=s.best.params;
+  $("tf").value=String(p.tf_min);
+  $("slm").value=String(p.sl_mult);
+  $("tpm").value=String(p.tp_mult);
+  $("volm").value=String(p.vol_mult);
+  $("cd").value=String(p.cooldown);
+  $("trail").checked=!!p.use_trail;
+  $("runBtn").disabled=true;$("runBtn").textContent="Applying...";
+  try{
+    const res=await (await fetch("/api/orderflow/run",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({
+        symbol:$("sym").value,source:$("src").value,tf_min:p.tf_min,days:+$("days").value,capital:+$("cap").value,
+        risk_pct:+$("risk").value,leverage:+$("lev").value,fee_rt:+$("fee").value,
+        sl_mult:p.sl_mult,tp_mult:p.tp_mult,vol_mult:p.vol_mult,
+        cooldown:p.cooldown,use_trail:p.use_trail
+      })
+    })).json();
+    if(!res.ok){alert(res.detail||"Backtest failed");return;}
+    DATA=res;
+    ACTIVE_KEY=s.key;
+    renderAll();
+    $("detailSec").scrollIntoView({behavior:"smooth"});
+  }finally{$("runBtn").disabled=false;$("runBtn").textContent="2. Run Backtest";}
+};
+pollOpt();
+
 </script>
 </body>
 </html>
