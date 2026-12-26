@@ -81,13 +81,13 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
     <div class="row">
       <div class="fld">
         <label>Symbol</label>
-        <select id="sym"><option>BTCUSDT</option><option>ETHUSDT</option><option>SOLUSDT</option></select>
+        <select id="sym"><option>BTCUSDT</option><option>ETHUSDT</option><option>SOLUSDT</option><option>XRPUSDT</option><option>BNBUSDT</option><option>DOGEUSDT</option><option>SUIUSDT</option><option>ADAUSDT</option><option>AVAXUSDT</option><option>LINKUSDT</option></select>
       </div>
       <div class="fld">
         <label>Data Engine<span class="q" title="Fast 1m uses Binance Futures 1m klines with exact Taker Buy/Sell volume (1-2 years in ~20s). Tick Footprint uses Bybit raw trades (up to 90d).">?</span></label>
         <select id="src">
           <option value="fast_1m" selected>Fast 1m Delta (1–2 Yr)</option>
-          <option value="tick">Tick Footprint (Exact)</option>
+          <option value="tick">Tick Footprint (Exact • 5TB Vault)</option>
         </select>
       </div>
       <div class="fld">
@@ -383,8 +383,12 @@ async function loadStatus(){
     const src=$("src").value;
     const bucket=src==="tick"?(r.cached_tick||r.cached):(r.cached_fast||{});
     const c=bucket[$("sym").value]||{days:0};
-    const lbl=src==="tick"?"Tick Footprint":"Fast 1m Delta";
-    $("cacheBadge").textContent=c.days?`Cached [${lbl}] ${$("sym").value}: ~${c.days} days (${c.start} → ${c.end})`:`No cached [${lbl}] data for ${$("sym").value} yet — click "1. Sync Data".`;
+    const lbl=src==="tick"?(c.compact?`Tick Footprint • Instant ${c.compact_mb}MB`:"Tick Footprint"):"Fast 1m Delta";
+    let vaultNote="";
+    if(r.vault && r.vault.running){
+      vaultNote=` | 5TB Vault Sync: ${r.vault.current} (${r.vault.completed_slots}/${r.vault.total_slots}, ${(r.vault.uploaded_mb/1024).toFixed(2)} GB)`;
+    }
+    $("cacheBadge").textContent=(c.days?`Cached [${lbl}] ${$("sym").value}: ~${c.days} days (${c.start} → ${c.end})`:`No cached [${lbl}] data for ${$("sym").value} yet — click "1. Sync Data".`)+vaultNote;
     const s=r.sync||{};
     $("syncStatus").textContent=s.msg||"";
     if(s.running){
