@@ -21,7 +21,7 @@ from funding.scanner import get_funding_scan
 from live_vault import LIVE_VAULT
 from options.paper_engine import PAPER_ENGINE
 from options.scanner import run_market_fetch
-from orderflow.router import router as orderflow_router
+from orderflow.router import inject_orderflow_nav, router as orderflow_router
 
 app = FastAPI(title="Gold Detector v7 — Modular Arbitrage Platform")
 app.include_router(orderflow_router)
@@ -31,7 +31,7 @@ TEMPLATES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templa
 def _render_html(filename: str) -> HTMLResponse:
     path = os.path.join(TEMPLATES_DIR, filename)
     with open(path, "r", encoding="utf-8") as f:
-        return HTMLResponse(f.read())
+        return HTMLResponse(inject_orderflow_nav(f.read()))
 
 
 @app.exception_handler(Exception)
