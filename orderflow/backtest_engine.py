@@ -9,7 +9,7 @@ from collections import deque
 from datetime import datetime, timezone
 import duckdb
 
-from orderflow.data_builder import BARS_DIR, FAST_BARS_DIR, FAST_VP_PATH, VP_PATH
+from orderflow.data_builder import BARS_DIR, COMPACT_BARS_DIR, FAST_BARS_DIR, FAST_VP_PATH, VP_PATH
 from orderflow.strategies import STRATEGY_FUNCS, STRATEGY_META
 
 IST_OFFSET = 19800
@@ -46,13 +46,26 @@ def load_bars(symbol: str, days: int = 365, tf_min: int = 60, source: str = "fas
     sym = symbol.upper()
     tf_min = tf_min if tf_min in VALID_TFS else 60
     src = "tick" if str(source).lower() == "tick" else "fast_1m"
-    folder = BARS_DIR if src == "tick" else FAST_BARS_DIR
     vp_file = VP_PATH if src == "tick" else FAST_VP_PATH
-    files = sorted(glob.glob(os.path.join(folder, f"{sym}_*.parquet")))
+    if src == "tick":
+        daily_files = sorted(glob.glob(os.path.join(BARS_DIR, f"{sym}_*.parquet")))
+        compact_path = os.path.join(COMPACT_BARS_DIR, f"{sym}.parquet")
+        use_compact = False
+        if os.path.exists(compact_path):
+            if not daily_files:
+                use_compact = True
+            else:
+                newest_daily_mt = max(os.path.getmtime(f) for f in daily_files[-3:])
+                if os.path.getmtime(compact_path) >= newest_daily_mt - 1.0:
+                    use_compact = True
+        if use_compact:
+            files = [compact_path]
+        else:
+            files = daily_files[-days:] if (days and len(daily_files) > days) else daily_files
+    else:
+        files = sorted(glob.glob(os.path.join(FAST_BARS_DIR, f"{sym}_*.parquet")))
     if not files:
         return []
-    if src == "tick" and days and len(files) > days:
-        files = files[-days:]
 
     sig_mtime = (len(files), os.path.basename(files[-1]), int(os.path.getmtime(files[-1])))
     cache_key = (sym, src, int(days), tf_min, sig_mtime)

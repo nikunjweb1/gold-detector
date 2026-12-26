@@ -12,20 +12,32 @@ import duckdb
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 BARS_DIR = os.path.join(BASE_DIR, "cache", "bars")
+COMPACT_BARS_DIR = os.path.join(BASE_DIR, "cache", "bars_compact")
 FAST_BARS_DIR = os.path.join(BASE_DIR, "cache", "bars_fast")
 VP_PATH = os.path.join(BASE_DIR, "cache", "daily_vp.json")
 FAST_VP_PATH = os.path.join(BASE_DIR, "cache", "daily_vp_fast.json")
+VAULT_PROGRESS_PATH = os.path.join(BASE_DIR, "cache", "vault_progress.json")
 TMP_GZ = "/tmp/gd_bybit_ticks.csv.gz"
 TMP_ZIP = "/tmp/gd_binance_kline.zip"
 TMP_CSV = "/tmp/gd_binance_kline.csv"
 
+# Top 10 liquid Bybit USDT Perpetuals with calibrated footprint price bins
 BIN_MAP = {
-    "BTCUSDT": {"bin": 10.0, "min_usd": 5000.0},
-    "ETHUSDT": {"bin": 1.0, "min_usd": 2500.0},
-    "SOLUSDT": {"bin": 0.1, "min_usd": 1000.0},
+    "BTCUSDT":  {"bin": 10.0,   "min_usd": 5000.0},
+    "ETHUSDT":  {"bin": 1.0,    "min_usd": 2500.0},
+    "SOLUSDT":  {"bin": 0.1,    "min_usd": 1000.0},
+    "XRPUSDT":  {"bin": 0.002,  "min_usd": 1000.0},
+    "BNBUSDT":  {"bin": 0.5,    "min_usd": 1000.0},
+    "DOGEUSDT": {"bin": 0.0005, "min_usd": 1000.0},
+    "SUIUSDT":  {"bin": 0.005,  "min_usd": 1000.0},
+    "ADAUSDT":  {"bin": 0.001,  "min_usd": 1000.0},
+    "AVAXUSDT": {"bin": 0.05,   "min_usd": 1000.0},
+    "LINKUSDT": {"bin": 0.02,   "min_usd": 1000.0},
 }
 
 _LOCK = threading.Lock()
+_VP_LOCK = threading.Lock()
+
 SYNC_STATE = {
     "running": False,
     "symbol": "",
@@ -35,6 +47,27 @@ SYNC_STATE = {
     "msg": "Idle",
     "error": "",
 }
+
+
+def atomic_json_write(path: str, data: dict):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2, sort_keys=True)
+    os.replace(tmp, path)
+
+
+def update_vp_entry(vp_file: str, key: str, info: dict):
+    with _VP_LOCK:
+        vp = {}
+        if os.path.exists(vp_file):
+            try:
+                with open(vp_file, encoding="utf-8") as fh:
+                    vp = json.load(fh)
+            except Exception:
+                vp = {}
+        vp[key] = info
+        atomic_json_write(vp_file, vp)
 
 
 def _calc_va(bins):
@@ -62,6 +95,52 @@ def _calc_va(bins):
     }
 
 
+def compact_symbol_bars(sym: str) -> str | None:
+    """Merge all daily 1m footprint Parquet files for a symbol into 1 sorted ZSTD Parquet for ~0.15s loads."""
+    sym = sym.upper()
+    os.makedirs(COMPACT_BARS_DIR, exist_ok=True)
+    files = sorted(glob.glob(os.path.join(BARS_DIR, f"{sym}_*.parquet")))
+    if not files:
+        return None
+    sql_files = "[" + ",".join("'" + f.replace("'", "''") + "'" for f in files) + "]"
+    out_path = os.path.join(COMPACT_BARS_DIR, f"{sym}.parquet")
+    tmp_path = f"{out_path}.tmp.{os.getpid()}"
+    con = duckdb.connect(":memory:")
+    con.execute("SET memory_limit='250MB'; SET threads=1;")
+    try:
+        con.execute(f"""
+            COPY (
+                SELECT
+                    ts,
+                    arg_min(o, ts) AS o,
+                    MAX(h) AS h,
+                    MIN(l) AS l,
+                    arg_max(c, ts) AS c,
+                    MAX(vol) AS vol,
+                    MAX(bvol) AS bvol,
+                    MAX(svol) AS svol,
+                    arg_max(delta, ts) AS delta,
+                    MAX(pv) AS pv,
+                    MAX(buy_imb) AS buy_imb,
+                    MAX(sell_imb) AS sell_imb,
+                    MAX(stk_buy) AS stk_buy,
+                    MAX(stk_sell) AS stk_sell
+                FROM read_parquet({sql_files})
+                GROUP BY ts
+                ORDER BY ts
+            ) TO '{tmp_path}' (FORMAT PARQUET, COMPRESSION ZSTD)
+        """)
+        os.replace(tmp_path, out_path)
+        return out_path
+    finally:
+        con.close()
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
 def _summarize_dir(folder: str, sym: str):
     files = sorted(glob.glob(os.path.join(folder, f"{sym}_*.parquet")))
     dates = [
@@ -78,12 +157,19 @@ def _summarize_dir(folder: str, sym: str):
 
 def get_cached_summary():
     os.makedirs(BARS_DIR, exist_ok=True)
+    os.makedirs(COMPACT_BARS_DIR, exist_ok=True)
     os.makedirs(FAST_BARS_DIR, exist_ok=True)
-    tick_out = {sym: _summarize_dir(BARS_DIR, sym) for sym in BIN_MAP}
+    tick_out = {}
+    for sym in BIN_MAP:
+        s = _summarize_dir(BARS_DIR, sym)
+        compact_fp = os.path.join(COMPACT_BARS_DIR, f"{sym}.parquet")
+        s["compact"] = os.path.exists(compact_fp)
+        s["compact_mb"] = round(os.path.getsize(compact_fp) / (1024 * 1024), 2) if s["compact"] else 0.0
+        tick_out[sym] = s
+
     fast_out = {}
     for sym in BIN_MAP:
         s = _summarize_dir(FAST_BARS_DIR, sym)
-        # Estimate total days from monthly/daily files
         files = sorted(glob.glob(os.path.join(FAST_BARS_DIR, f"{sym}_*.parquet")))
         day_est = 0
         for f in files:
@@ -91,32 +177,50 @@ def get_cached_summary():
             day_est += 30 if len(tag) == 7 else 1
         s["days"] = day_est
         fast_out[sym] = s
+
+    vault_prog = None
+    if os.path.exists(VAULT_PROGRESS_PATH):
+        try:
+            with open(VAULT_PROGRESS_PATH, encoding="utf-8") as fh:
+                vault_prog = json.load(fh)
+        except Exception:
+            vault_prog = None
+
     return {
+        "symbols": list(BIN_MAP.keys()),
         "cached": tick_out,
         "cached_tick": tick_out,
         "cached_fast": fast_out,
         "sync": dict(SYNC_STATE),
+        "vault": vault_prog,
     }
 
 
-def _download_file(url: str, dst: str) -> bool:
+def _download_file(url: str, dst: str, timeout: int = 60) -> tuple[bool, int]:
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     try:
-        with urllib.request.urlopen(req, timeout=60) as r, open(dst, "wb") as f:
+        with urllib.request.urlopen(req, timeout=timeout) as r, open(dst, "wb") as f:
             while True:
                 ch = r.read(1 << 20)
                 if not ch:
                     break
                 f.write(ch)
-        return True
+        return True, 200
+    except urllib.error.HTTPError as he:
+        return False, int(he.code)
     except Exception:
-        return False
+        return False, 0
 
 
 def _process_tick_day(sym: str, d_str: str):
     os.makedirs(BARS_DIR, exist_ok=True)
     pq_out = os.path.join(BARS_DIR, f"{sym}_{d_str}.parquet")
-    vp = json.load(open(VP_PATH, encoding="utf-8")) if os.path.exists(VP_PATH) else {}
+    vp = {}
+    if os.path.exists(VP_PATH):
+        try:
+            vp = json.load(open(VP_PATH, encoding="utf-8"))
+        except Exception:
+            vp = {}
     if os.path.exists(pq_out) and f"{sym}|{d_str}" in vp:
         return "cached"
 
@@ -124,9 +228,11 @@ def _process_tick_day(sym: str, d_str: str):
     bin_sz = cfg["bin"]
     min_usd = cfg["min_usd"]
     url = f"https://public.bybit.com/trading/{sym}/{sym}{d_str}.csv.gz"
-    if not _download_file(url, TMP_GZ):
+    ok, _ = _download_file(url, TMP_GZ)
+    if not ok:
         return "skip"
 
+    pq_tmp = f"{pq_out}.tmp.{os.getpid()}"
     con = duckdb.connect(":memory:")
     con.execute("SET memory_limit='250MB'; SET threads=1;")
     try:
@@ -222,8 +328,9 @@ def _process_tick_day(sym: str, d_str: str):
                 FROM b
                 LEFT JOIN fp ON b.ts = fp.ts
                 ORDER BY b.ts
-            ) TO '{pq_out}' (FORMAT PARQUET, COMPRESSION ZSTD)
+            ) TO '{pq_tmp}' (FORMAT PARQUET, COMPRESSION ZSTD)
         """)
+        os.replace(pq_tmp, pq_out)
         bins = con.execute(
             f"SELECT FLOOR(px / {bin_sz}) * {bin_sz} AS p, SUM(sz) FROM t GROUP BY 1 ORDER BY 1"
         ).fetchall()
@@ -231,21 +338,23 @@ def _process_tick_day(sym: str, d_str: str):
         info = _calc_va(bins)
         if info:
             info["hi"], info["lo"] = float(hi), float(lo)
-            vp[f"{sym}|{d_str}"] = info
-            with open(VP_PATH, "w", encoding="utf-8") as fh:
-                json.dump(vp, fh, indent=2, sort_keys=True)
+            update_vp_entry(VP_PATH, f"{sym}|{d_str}", info)
         return "built"
     finally:
         con.close()
-        if os.path.exists(TMP_GZ):
-            os.remove(TMP_GZ)
+        for p in (TMP_GZ, pq_tmp):
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
 
 
 def _ingest_binance_kline_zip(sym: str, zip_path: str, pq_out: str):
     """Parse Binance USD-M Futures 1m kline ZIP (contains exact taker_buy_base_asset_volume)."""
     cfg = BIN_MAP.get(sym, {"bin": 1.0, "min_usd": 2000.0})
     bin_sz = cfg["bin"]
-    min_usd = cfg["min_usd"] * 4.0  # 1m bar notional floor for imbalance proxy
+    min_usd = cfg["min_usd"] * 4.0
 
     with zipfile.ZipFile(zip_path, "r") as zf:
         csv_names = [n for n in zf.namelist() if n.endswith(".csv")]
@@ -277,7 +386,6 @@ def _ingest_binance_kline_zip(sym: str, zip_path: str, pq_out: str):
         bvol = float(row[9])
         svol = max(0.0, vol - bvol)
         delta = bvol - svol
-        # High-conviction 1m aggressive imbalance flags (proxy for stacked footprint on 1m klines)
         bi = 1 if (quote_vol >= min_usd and bvol >= 2.6 * max(svol, 1e-9) and c > o) else 0
         si = 1 if (quote_vol >= min_usd and svol >= 2.6 * max(bvol, 1e-9) and c < o) else 0
         sb = 1 if (quote_vol >= min_usd * 1.5 and bvol >= 3.2 * max(svol, 1e-9) and c > o) else 0
@@ -287,12 +395,12 @@ def _ingest_binance_kline_zip(sym: str, zip_path: str, pq_out: str):
     if not rows_clean:
         return False
 
-    # Write clean CSV then convert to ZSTD Parquet + compute daily Volume Profiles via DuckDB
     with open(TMP_CSV, "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         w.writerow(["ts", "o", "h", "l", "c", "vol", "bvol", "svol", "delta", "pv", "buy_imb", "sell_imb", "stk_buy", "stk_sell"])
         w.writerows(rows_clean)
 
+    pq_tmp = f"{pq_out}.tmp.{os.getpid()}"
     con = duckdb.connect(":memory:")
     con.execute("SET memory_limit='250MB'; SET threads=1;")
     try:
@@ -315,10 +423,10 @@ def _ingest_binance_kline_zip(sym: str, zip_path: str, pq_out: str):
                     CAST(stk_sell AS BIGINT) AS stk_sell
                 FROM read_csv_auto('{TMP_CSV}')
                 ORDER BY ts
-            ) TO '{pq_out}' (FORMAT PARQUET, COMPRESSION ZSTD)
+            ) TO '{pq_tmp}' (FORMAT PARQUET, COMPRESSION ZSTD)
         """)
+        os.replace(pq_tmp, pq_out)
 
-        # Compute Daily Volume Profiles (POC/VAH/VAL/Hi/Lo) for all days inside this file
         vp = json.load(open(FAST_VP_PATH, encoding="utf-8")) if os.path.exists(FAST_VP_PATH) else {}
         day_groups = {}
         day_hl = {}
@@ -341,13 +449,16 @@ def _ingest_binance_kline_zip(sym: str, zip_path: str, pq_out: str):
                 info["hi"] = float(day_hl[d_str][0])
                 info["lo"] = float(day_hl[d_str][1])
                 vp[f"{sym}|{d_str}"] = info
-        with open(FAST_VP_PATH, "w", encoding="utf-8") as fh:
-            json.dump(vp, fh, indent=2, sort_keys=True)
+        atomic_json_write(FAST_VP_PATH, vp)
         return True
     finally:
         con.close()
-        if os.path.exists(TMP_CSV):
-            os.remove(TMP_CSV)
+        for p in (TMP_CSV, pq_tmp):
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
 
 
 def _sync_fast_1m(sym: str, days: int):
@@ -355,7 +466,6 @@ def _sync_fast_1m(sym: str, days: int):
     end_d = date.today() - timedelta(days=1)
     start_d = end_d - timedelta(days=days - 1)
 
-    # Build list of completed months + remaining days in current month
     tasks = []
     cur = date(start_d.year, start_d.month, 1)
     while cur <= end_d:
@@ -363,10 +473,8 @@ def _sync_fast_1m(sym: str, days: int):
         month_end = date(cur.year, cur.month, last_day_num)
         ym = f"{cur.year:04d}-{cur.month:02d}"
         if month_end < date.today().replace(day=1):
-            # Completed past month -> single fast monthly ZIP!
             tasks.append(("monthly", ym))
         else:
-            # Current incomplete month -> daily ZIPs up to yesterday
             d_i = max(start_d, cur)
             while d_i <= end_d:
                 tasks.append(("daily", d_i.isoformat()))
@@ -382,7 +490,8 @@ def _sync_fast_1m(sym: str, days: int):
                 url = f"https://data.binance.vision/data/futures/um/monthly/klines/{sym}/1m/{sym}-1m-{tag}.zip"
             else:
                 url = f"https://data.binance.vision/data/futures/um/daily/klines/{sym}/1m/{sym}-1m-{tag}.zip"
-            if _download_file(url, TMP_ZIP):
+            ok, _ = _download_file(url, TMP_ZIP)
+            if ok:
                 try:
                     _ingest_binance_kline_zip(sym, TMP_ZIP, pq_out)
                 finally:
@@ -397,7 +506,7 @@ def start_sync(symbol: str, days: int, source: str = "fast_1m"):
     if sym not in BIN_MAP:
         raise ValueError(f"Unsupported symbol: {sym}")
     src = "tick" if str(source).lower() == "tick" else "fast_1m"
-    max_days = 90 if src == "tick" else 730
+    max_days = 365 if src == "tick" else 730
     days = max(3, min(max_days, int(days)))
     if not _LOCK.acquire(blocking=False):
         return False
@@ -419,11 +528,17 @@ def start_sync(symbol: str, days: int, source: str = "fast_1m"):
             else:
                 end = date.today() - timedelta(days=1)
                 SYNC_STATE["total"] = days
+                built_any = False
                 for idx, k in enumerate(range(days - 1, -1, -1), 1):
                     d_str = (end - timedelta(days=k)).isoformat()
                     SYNC_STATE["msg"] = f"Tick Footprint {sym} {d_str} ({idx}/{days})"
-                    _process_tick_day(sym, d_str)
+                    st = _process_tick_day(sym, d_str)
+                    if st == "built":
+                        built_any = True
                     SYNC_STATE["done"] = idx
+                if built_any:
+                    SYNC_STATE["msg"] = f"Compacting {sym} footprints for instant backtests..."
+                    compact_symbol_bars(sym)
                 SYNC_STATE["msg"] = f"Ready (Tick): {sym} ({days}d synced)"
         except Exception as e:
             SYNC_STATE["error"] = str(e)
