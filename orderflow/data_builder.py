@@ -1,15 +1,23 @@
+import calendar
+import csv
 import glob
+import io
 import json
 import os
 import threading
 import urllib.request
-from datetime import date, timedelta
+import zipfile
+from datetime import date, datetime, timedelta, timezone
 import duckdb
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 BARS_DIR = os.path.join(BASE_DIR, "cache", "bars")
+FAST_BARS_DIR = os.path.join(BASE_DIR, "cache", "bars_fast")
 VP_PATH = os.path.join(BASE_DIR, "cache", "daily_vp.json")
+FAST_VP_PATH = os.path.join(BASE_DIR, "cache", "daily_vp_fast.json")
 TMP_GZ = "/tmp/gd_bybit_ticks.csv.gz"
+TMP_ZIP = "/tmp/gd_binance_kline.zip"
+TMP_CSV = "/tmp/gd_binance_kline.csv"
 
 BIN_MAP = {
     "BTCUSDT": {"bin": 10.0, "min_usd": 5000.0},
@@ -21,6 +29,7 @@ _LOCK = threading.Lock()
 SYNC_STATE = {
     "running": False,
     "symbol": "",
+    "source": "fast_1m",
     "done": 0,
     "total": 0,
     "msg": "Idle",
@@ -32,6 +41,8 @@ def _calc_va(bins):
     if not bins:
         return None
     tot = sum(v for _, v in bins)
+    if tot <= 0:
+        return None
     poc_i = max(range(len(bins)), key=lambda i: bins[i][1])
     lo = hi = poc_i
     cum = bins[poc_i][1]
@@ -51,24 +62,58 @@ def _calc_va(bins):
     }
 
 
+def _summarize_dir(folder: str, sym: str):
+    files = sorted(glob.glob(os.path.join(folder, f"{sym}_*.parquet")))
+    dates = [
+        os.path.basename(f).replace(f"{sym}_", "").replace(".parquet", "")
+        for f in files
+    ]
+    return {
+        "files": len(dates),
+        "days": len(dates),
+        "start": dates[0] if dates else None,
+        "end": dates[-1] if dates else None,
+    }
+
+
 def get_cached_summary():
     os.makedirs(BARS_DIR, exist_ok=True)
-    out = {}
+    os.makedirs(FAST_BARS_DIR, exist_ok=True)
+    tick_out = {sym: _summarize_dir(BARS_DIR, sym) for sym in BIN_MAP}
+    fast_out = {}
     for sym in BIN_MAP:
-        files = sorted(glob.glob(os.path.join(BARS_DIR, f"{sym}_*.parquet")))
-        dates = [
-            os.path.basename(f).replace(f"{sym}_", "").replace(".parquet", "")
-            for f in files
-        ]
-        out[sym] = {
-            "days": len(dates),
-            "start": dates[0] if dates else None,
-            "end": dates[-1] if dates else None,
-        }
-    return {"cached": out, "sync": dict(SYNC_STATE)}
+        s = _summarize_dir(FAST_BARS_DIR, sym)
+        # Estimate total days from monthly/daily files
+        files = sorted(glob.glob(os.path.join(FAST_BARS_DIR, f"{sym}_*.parquet")))
+        day_est = 0
+        for f in files:
+            tag = os.path.basename(f).replace(f"{sym}_", "").replace(".parquet", "")
+            day_est += 30 if len(tag) == 7 else 1
+        s["days"] = day_est
+        fast_out[sym] = s
+    return {
+        "cached": tick_out,
+        "cached_tick": tick_out,
+        "cached_fast": fast_out,
+        "sync": dict(SYNC_STATE),
+    }
 
 
-def _process_day(sym: str, d_str: str):
+def _download_file(url: str, dst: str) -> bool:
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r, open(dst, "wb") as f:
+            while True:
+                ch = r.read(1 << 20)
+                if not ch:
+                    break
+                f.write(ch)
+        return True
+    except Exception:
+        return False
+
+
+def _process_tick_day(sym: str, d_str: str):
     os.makedirs(BARS_DIR, exist_ok=True)
     pq_out = os.path.join(BARS_DIR, f"{sym}_{d_str}.parquet")
     vp = json.load(open(VP_PATH, encoding="utf-8")) if os.path.exists(VP_PATH) else {}
@@ -79,16 +124,8 @@ def _process_day(sym: str, d_str: str):
     bin_sz = cfg["bin"]
     min_usd = cfg["min_usd"]
     url = f"https://public.bybit.com/trading/{sym}/{sym}{d_str}.csv.gz"
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    try:
-        with urllib.request.urlopen(req, timeout=60) as r, open(TMP_GZ, "wb") as f:
-            while True:
-                ch = r.read(1 << 20)
-                if not ch:
-                    break
-                f.write(ch)
-    except Exception as e:
-        return f"skip:{e}"
+    if not _download_file(url, TMP_GZ):
+        return "skip"
 
     con = duckdb.connect(":memory:")
     con.execute("SET memory_limit='250MB'; SET threads=1;")
@@ -204,32 +241,190 @@ def _process_day(sym: str, d_str: str):
             os.remove(TMP_GZ)
 
 
-def start_sync(symbol: str, days: int):
+def _ingest_binance_kline_zip(sym: str, zip_path: str, pq_out: str):
+    """Parse Binance USD-M Futures 1m kline ZIP (contains exact taker_buy_base_asset_volume)."""
+    cfg = BIN_MAP.get(sym, {"bin": 1.0, "min_usd": 2000.0})
+    bin_sz = cfg["bin"]
+    min_usd = cfg["min_usd"] * 4.0  # 1m bar notional floor for imbalance proxy
+
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        csv_names = [n for n in zf.namelist() if n.endswith(".csv")]
+        if not csv_names:
+            return False
+        raw_bytes = zf.read(csv_names[0])
+
+    rows_clean = []
+    reader = csv.reader(io.StringIO(raw_bytes.decode("utf-8", errors="ignore")))
+    for row in reader:
+        if len(row) < 10:
+            continue
+        first = row[0].strip()
+        if not first or not first[0].isdigit():
+            continue
+        raw_ts = int(float(first))
+        if raw_ts > 10**14:
+            ts = (raw_ts // 1_000_000 // 60) * 60
+        elif raw_ts > 10**11:
+            ts = (raw_ts // 1000 // 60) * 60
+        else:
+            ts = (raw_ts // 60) * 60
+        o = float(row[1])
+        h = float(row[2])
+        l = float(row[3])
+        c = float(row[4])
+        vol = float(row[5])
+        quote_vol = float(row[7]) if row[7] else (vol * ((h + l + c) / 3.0))
+        bvol = float(row[9])
+        svol = max(0.0, vol - bvol)
+        delta = bvol - svol
+        # High-conviction 1m aggressive imbalance flags (proxy for stacked footprint on 1m klines)
+        bi = 1 if (quote_vol >= min_usd and bvol >= 2.6 * max(svol, 1e-9) and c > o) else 0
+        si = 1 if (quote_vol >= min_usd and svol >= 2.6 * max(bvol, 1e-9) and c < o) else 0
+        sb = 1 if (quote_vol >= min_usd * 1.5 and bvol >= 3.2 * max(svol, 1e-9) and c > o) else 0
+        ss = 1 if (quote_vol >= min_usd * 1.5 and svol >= 3.2 * max(bvol, 1e-9) and c < o) else 0
+        rows_clean.append((ts, o, h, l, c, vol, bvol, svol, delta, quote_vol, bi, si, sb, ss))
+
+    if not rows_clean:
+        return False
+
+    # Write clean CSV then convert to ZSTD Parquet + compute daily Volume Profiles via DuckDB
+    with open(TMP_CSV, "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["ts", "o", "h", "l", "c", "vol", "bvol", "svol", "delta", "pv", "buy_imb", "sell_imb", "stk_buy", "stk_sell"])
+        w.writerows(rows_clean)
+
+    con = duckdb.connect(":memory:")
+    con.execute("SET memory_limit='250MB'; SET threads=1;")
+    try:
+        con.execute(f"""
+            COPY (
+                SELECT
+                    CAST(ts AS BIGINT) AS ts,
+                    CAST(o AS DOUBLE) AS o,
+                    CAST(h AS DOUBLE) AS h,
+                    CAST(l AS DOUBLE) AS l,
+                    CAST(c AS DOUBLE) AS c,
+                    CAST(vol AS DOUBLE) AS vol,
+                    CAST(bvol AS DOUBLE) AS bvol,
+                    CAST(svol AS DOUBLE) AS svol,
+                    CAST(delta AS DOUBLE) AS delta,
+                    CAST(pv AS DOUBLE) AS pv,
+                    CAST(buy_imb AS BIGINT) AS buy_imb,
+                    CAST(sell_imb AS BIGINT) AS sell_imb,
+                    CAST(stk_buy AS BIGINT) AS stk_buy,
+                    CAST(stk_sell AS BIGINT) AS stk_sell
+                FROM read_csv_auto('{TMP_CSV}')
+                ORDER BY ts
+            ) TO '{pq_out}' (FORMAT PARQUET, COMPRESSION ZSTD)
+        """)
+
+        # Compute Daily Volume Profiles (POC/VAH/VAL/Hi/Lo) for all days inside this file
+        vp = json.load(open(FAST_VP_PATH, encoding="utf-8")) if os.path.exists(FAST_VP_PATH) else {}
+        day_groups = {}
+        day_hl = {}
+        for r in rows_clean:
+            d_str = datetime.fromtimestamp(r[0], tz=timezone.utc).date().isoformat()
+            typ_px = (r[2] + r[3] + r[4]) / 3.0
+            b_px = (int(typ_px // bin_sz)) * bin_sz
+            dg = day_groups.setdefault(d_str, {})
+            dg[b_px] = dg.get(b_px, 0.0) + r[5]
+            if d_str not in day_hl:
+                day_hl[d_str] = [r[2], r[3]]
+            else:
+                day_hl[d_str][0] = max(day_hl[d_str][0], r[2])
+                day_hl[d_str][1] = min(day_hl[d_str][1], r[3])
+
+        for d_str, dg in day_groups.items():
+            bins_sorted = sorted(dg.items(), key=lambda kv: kv[0])
+            info = _calc_va(bins_sorted)
+            if info:
+                info["hi"] = float(day_hl[d_str][0])
+                info["lo"] = float(day_hl[d_str][1])
+                vp[f"{sym}|{d_str}"] = info
+        with open(FAST_VP_PATH, "w", encoding="utf-8") as fh:
+            json.dump(vp, fh, indent=2, sort_keys=True)
+        return True
+    finally:
+        con.close()
+        if os.path.exists(TMP_CSV):
+            os.remove(TMP_CSV)
+
+
+def _sync_fast_1m(sym: str, days: int):
+    os.makedirs(FAST_BARS_DIR, exist_ok=True)
+    end_d = date.today() - timedelta(days=1)
+    start_d = end_d - timedelta(days=days - 1)
+
+    # Build list of completed months + remaining days in current month
+    tasks = []
+    cur = date(start_d.year, start_d.month, 1)
+    while cur <= end_d:
+        last_day_num = calendar.monthrange(cur.year, cur.month)[1]
+        month_end = date(cur.year, cur.month, last_day_num)
+        ym = f"{cur.year:04d}-{cur.month:02d}"
+        if month_end < date.today().replace(day=1):
+            # Completed past month -> single fast monthly ZIP!
+            tasks.append(("monthly", ym))
+        else:
+            # Current incomplete month -> daily ZIPs up to yesterday
+            d_i = max(start_d, cur)
+            while d_i <= end_d:
+                tasks.append(("daily", d_i.isoformat()))
+                d_i += timedelta(days=1)
+        cur = month_end + timedelta(days=1)
+
+    SYNC_STATE["total"] = max(1, len(tasks))
+    for idx, (kind, tag) in enumerate(tasks, 1):
+        pq_out = os.path.join(FAST_BARS_DIR, f"{sym}_{tag}.parquet")
+        SYNC_STATE["msg"] = f"Fast 1m {sym} {tag} ({idx}/{len(tasks)})"
+        if not os.path.exists(pq_out):
+            if kind == "monthly":
+                url = f"https://data.binance.vision/data/futures/um/monthly/klines/{sym}/1m/{sym}-1m-{tag}.zip"
+            else:
+                url = f"https://data.binance.vision/data/futures/um/daily/klines/{sym}/1m/{sym}-1m-{tag}.zip"
+            if _download_file(url, TMP_ZIP):
+                try:
+                    _ingest_binance_kline_zip(sym, TMP_ZIP, pq_out)
+                finally:
+                    if os.path.exists(TMP_ZIP):
+                        os.remove(TMP_ZIP)
+        SYNC_STATE["done"] = idx
+    SYNC_STATE["msg"] = f"Ready (Fast 1m): {sym} (~{days}d synced)"
+
+
+def start_sync(symbol: str, days: int, source: str = "fast_1m"):
     sym = symbol.upper()
     if sym not in BIN_MAP:
         raise ValueError(f"Unsupported symbol: {sym}")
-    days = max(3, min(90, int(days)))
+    src = "tick" if str(source).lower() == "tick" else "fast_1m"
+    max_days = 90 if src == "tick" else 730
+    days = max(3, min(max_days, int(days)))
     if not _LOCK.acquire(blocking=False):
         return False
 
     SYNC_STATE.update({
         "running": True,
         "symbol": sym,
+        "source": src,
         "done": 0,
         "total": days,
-        "msg": f"Starting {sym} ({days}d)...",
+        "msg": f"Starting {src} sync for {sym} ({days}d)...",
         "error": "",
     })
 
     def _worker():
         try:
-            end = date.today() - timedelta(days=1)
-            for idx, k in enumerate(range(days - 1, -1, -1), 1):
-                d_str = (end - timedelta(days=k)).isoformat()
-                SYNC_STATE["msg"] = f"Processing {sym} {d_str} ({idx}/{days})"
-                _process_day(sym, d_str)
-                SYNC_STATE["done"] = idx
-            SYNC_STATE["msg"] = f"Ready: {sym} ({days}d synced)"
+            if src == "fast_1m":
+                _sync_fast_1m(sym, days)
+            else:
+                end = date.today() - timedelta(days=1)
+                SYNC_STATE["total"] = days
+                for idx, k in enumerate(range(days - 1, -1, -1), 1):
+                    d_str = (end - timedelta(days=k)).isoformat()
+                    SYNC_STATE["msg"] = f"Tick Footprint {sym} {d_str} ({idx}/{days})"
+                    _process_tick_day(sym, d_str)
+                    SYNC_STATE["done"] = idx
+                SYNC_STATE["msg"] = f"Ready (Tick): {sym} ({days}d synced)"
         except Exception as e:
             SYNC_STATE["error"] = str(e)
             SYNC_STATE["msg"] = f"Error: {e}"

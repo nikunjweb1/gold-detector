@@ -7,7 +7,7 @@ import os
 from datetime import datetime, timezone
 import duckdb
 
-from orderflow.data_builder import BARS_DIR, VP_PATH
+from orderflow.data_builder import BARS_DIR, FAST_BARS_DIR, FAST_VP_PATH, VP_PATH
 from orderflow.strategies import STRATEGY_FUNCS, STRATEGY_META
 
 IST_OFFSET = 19800
@@ -30,23 +30,31 @@ def _ema_series(vals, period):
     return out
 
 
-def load_bars(symbol: str, days: int = 30, tf_min: int = 15):
+def load_bars(symbol: str, days: int = 30, tf_min: int = 15, source: str = "fast_1m"):
     sym = symbol.upper()
-    tf_min = tf_min if tf_min in (1, 5, 15, 30) else 15
-    files = sorted(glob.glob(os.path.join(BARS_DIR, f"{sym}_*.parquet")))
+    tf_min = tf_min if tf_min in (1, 5, 15, 30, 60) else 15
+    src = "tick" if str(source).lower() == "tick" else "fast_1m"
+    folder = BARS_DIR if src == "tick" else FAST_BARS_DIR
+    vp_file = VP_PATH if src == "tick" else FAST_VP_PATH
+    files = sorted(glob.glob(os.path.join(folder, f"{sym}_*.parquet")))
     if not files:
         return []
-    if days and len(files) > days:
+    if src == "tick" and days and len(files) > days:
         files = files[-days:]
-    vp = json.load(open(VP_PATH, encoding="utf-8")) if os.path.exists(VP_PATH) else {}
+    vp = json.load(open(vp_file, encoding="utf-8")) if os.path.exists(vp_file) else {}
     sql_files = "[" + ",".join("'" + f.replace("'", "''") + "'" for f in files) + "]"
     tf_sec = tf_min * 60
     con = duckdb.connect(":memory:")
     con.execute("SET memory_limit='250MB'; SET threads=1;")
+    max_ts_row = con.execute(f"SELECT MAX(ts) FROM read_parquet({sql_files})").fetchone()
+    if not max_ts_row or max_ts_row[0] is None:
+        con.close()
+        return []
+    cutoff_ts = int(max_ts_row[0]) - int(days) * 86400 if days else 0
     if tf_min == 1:
         rows = con.execute(
             f"SELECT ts,o,h,l,c,vol,bvol,svol,delta,pv,buy_imb,sell_imb,stk_buy,stk_sell "
-            f"FROM read_parquet({sql_files}) ORDER BY ts"
+            f"FROM read_parquet({sql_files}) WHERE ts >= {cutoff_ts} ORDER BY ts"
         ).fetchall()
     else:
         rows = con.execute(
@@ -67,6 +75,7 @@ def load_bars(symbol: str, days: int = 30, tf_min: int = 15):
                 MAX(stk_buy) AS stk_buy,
                 MAX(stk_sell) AS stk_sell
             FROM read_parquet({sql_files})
+            WHERE ts >= {cutoff_ts}
             GROUP BY 1
             ORDER BY 1
             """
@@ -381,7 +390,8 @@ def simulate_strategy(bars, strat_key: str, cfg: dict):
 
 def run_all_backtests(symbol: str, days: int, cfg: dict):
     tf_min = int(cfg.get("tf_min") or 15)
-    bars = load_bars(symbol, days=days, tf_min=tf_min)
+    source = str(cfg.get("source") or "fast_1m")
+    bars = load_bars(symbol, days=days, tf_min=tf_min, source=source)
     min_bars = max(40, (240 // tf_min) + 10)
     if len(bars) < min_bars:
         return {
@@ -396,6 +406,7 @@ def run_all_backtests(symbol: str, days: int, cfg: dict):
         "ok": True,
         "symbol": symbol.upper(),
         "tf_min": tf_min,
+        "source": source,
         "bar_count": len(bars),
         "start_ist": _ist_str(bars[0]["ts"]),
         "end_ist": _ist_str(bars[-1]["ts"]),
@@ -403,9 +414,9 @@ def run_all_backtests(symbol: str, days: int, cfg: dict):
     }
 
 
-def get_trade_window(symbol: str, entry_ts: int, exit_ts: int, tf_min: int = 15):
-    tf_min = tf_min if tf_min in (1, 5, 15, 30) else 15
-    bars = load_bars(symbol, days=90, tf_min=tf_min)
+def get_trade_window(symbol: str, entry_ts: int, exit_ts: int, tf_min: int = 15, source: str = "fast_1m"):
+    tf_min = tf_min if tf_min in (1, 5, 15, 30, 60) else 15
+    bars = load_bars(symbol, days=730, tf_min=tf_min, source=source)
     pad = max(3600, tf_min * 60 * 35)
     lo_ts, hi_ts = entry_ts - pad, exit_ts + pad // 2
     win = [b for b in bars if lo_ts <= b["ts"] <= hi_ts][:240]
