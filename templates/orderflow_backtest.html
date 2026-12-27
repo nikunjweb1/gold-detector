@@ -225,6 +225,70 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
     </div>
   </div>
 
+
+  <div class="card" style="border-color:#0ea5e9">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+      <div>
+        <h3 style="margin:0;color:var(--blu)">Raw Millisecond Tick-by-Tick Backtest Engine (Full Replay)</h3>
+        <div style="font-size:12px;color:var(--mut)">Streams every single real Bybit trade tick chronologically — exact same-bar SL vs. TP order, millisecond Breakeven (+1.2R), continuous Trailing Stop (+1.8R), real stop-market slippage, and optional Intrabar Mid-Candle Tick Entries.</div>
+      </div>
+      <span id="tickRunPill" class="pill p-muted">Ready</span>
+    </div>
+    <div class="row">
+      <div class="fld">
+        <label>Tick Replay Mode<span class="q" title="Hybrid uses exact candle signals with millisecond entry/BE/Trail/SL/TP fills (direct Candle vs Tick proof). Intrabar triggers entries immediately mid-candle on real tick flow.">?</span></label>
+        <select id="tickMode">
+          <option value="hybrid" selected>Candle Entry + Exact Millisecond Tick Exits (Hybrid)</option>
+          <option value="intrabar">True Intrabar Tick Entry + Exact Millisecond Tick Exits</option>
+        </select>
+      </div>
+      <div class="fld">
+        <label>Strategies to Replay</label>
+        <select id="tickStrat">
+          <option value="ALL" selected>All 6 Strategies (Single Pass)</option>
+          <option value="raw_ignition">1. Raw Ignition (ST-1–4)</option>
+          <option value="raw_rdelta">2. Raw R-Delta (ST-5–8)</option>
+          <option value="mtf_ignition">3. MTF Institutional Ignition</option>
+          <option value="mtf_absorption">4. MTF Institutional Absorption</option>
+          <option value="mtf_liqsweep">5. MTF Liquidity Sweep (ST-9–10)</option>
+          <option value="mtf_vpin">6. MTF VPIN + VWAP Pullback</option>
+        </select>
+      </div>
+      <button class="btn btn-s" id="tickSyncBtn">1. Pull &amp; Merge Coin</button>
+      <button class="btn btn-s" id="tickSyncAllBtn" title="Pull & compact all 10 coins (~6 GB total) onto VM SSD in background">Pull All 10 (~6 GB)</button>
+      <button class="btn btn-p" id="tickRunBtn">2. Run Tick-by-Tick Backtest</button>
+      <button class="btn btn-r" id="tickStopBtn" style="display:none">Stop</button>
+      <button class="btn btn-s" id="tickClearBtn" title="Delete local SSD raw tick cache for selected coin (5TB Drive backup stays untouched)">Free Coin SSD</button>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;font-size:12px;color:var(--mut);flex-wrap:wrap;gap:6px">
+      <span id="tickSsdBadge">Checking VM SSD raw tick cache...</span>
+      <span id="tickRunStatus"></span>
+    </div>
+    <div class="prog" id="tickBar"><div id="tickFill" style="background:var(--blu)"></div></div>
+    <div class="guide">First click <strong>1. Pull Raw Ticks to SSD</strong> for the selected coin (copies your 5 TB Drive tick files to VM SSD once, e.g. ETHUSDT = 1.82 GB, ~30–60s). Then click <strong>2. Run Tick-by-Tick Backtest</strong> — uses the exact top-bar settings (TF, Capital, Risk %, Lev, Fees, SL/TP/Vol/CD, BE+Trail) and compares Candle vs. True Millisecond Tick results side-by-side.</div>
+
+    <div id="tickCmpWrap" style="overflow-x:auto;display:none;margin-top:10px">
+      <h4 style="margin:4px 0 6px;color:var(--blu)">Candle Backtest vs. True Millisecond Tick-by-Tick Impact</h4>
+      <table>
+        <thead>
+          <tr>
+            <th>Strategy</th>
+            <th>Trades (C → T)</th>
+            <th>Win % (C → T)</th>
+            <th>Candle Net PnL</th>
+            <th>Tick Net PnL</th>
+            <th>Tick Impact</th>
+            <th>Max DD (C → T)</th>
+            <th>Sharpe (C → T)</th>
+            <th>Stop Slippage</th>
+            <th>Exits (TP / BE-Tr / SL / T)</th>
+          </tr>
+        </thead>
+        <tbody id="tickCmpBody"></tbody>
+      </table>
+    </div>
+  </div>
+
   <div class="card" id="lbCard">
     <h3 style="margin:0 0 6px">Manual / Applied Backtest Leaderboard <span id="rangeTag" style="font-size:12px;color:var(--mut);font-weight:400"></span></h3>
     <div class="guide">Click any strategy row below (or click "Apply &amp; Inspect" above) to explore its Equity Curve, Underwater Drawdown, Gross vs. Fees, Hourly IST performance, and Click-to-Inspect Candlestick + Delta charts.</div>
@@ -366,7 +430,7 @@ function showErr(msg){
 }
 
 $("beginnerToggle").onchange=e=>document.body.classList.toggle("pro-mode",!e.target.checked);
-$("curr").onchange=()=>{if(DATA)renderAll();if(OPT_RES)renderOptResult(OPT_RES);};
+$("curr").onchange=()=>{if(DATA)renderAll();if(OPT_RES)renderOptResult(OPT_RES);if(TICK_RES)renderTickComparison(TICK_RES);};
 $("tradeFilter").onchange=()=>{if(DATA)renderTrades();};
 
 async function safeJson(resp){
@@ -403,7 +467,7 @@ async function loadStatus(){
   }catch(e){showErr(e.message);}
 }
 
-$("sym").onchange=loadStatus;
+$("sym").onchange=()=>{loadStatus();loadTickSsdStatus();};
 $("src").onchange=loadStatus;
 
 $("syncBtn").onclick=async()=>{
@@ -473,7 +537,7 @@ function kv(l,v,tip="",c=""){return `<div class="kv"><span>${l}${tip?`<span clas
 
 function renderAll(){
   if(!DATA||!DATA.strategies)return;
-  $("rangeTag").textContent=`(${DATA.symbol} • ${DATA.tf_min}m bars • ${DATA.bar_count.toLocaleString()} candles • ${DATA.start_ist} → ${DATA.end_ist} IST)`;
+  $("rangeTag").textContent=`(${DATA.symbol} • ${DATA.tf_min}m bars • ${DATA.engine==="raw_tick"?(DATA.bar_count/1e6).toFixed(2)+"M RAW TICKS ("+DATA.tick_mode+")":DATA.bar_count.toLocaleString()+" candles"} • ${DATA.start_ist} → ${DATA.end_ist} IST)`;
   $("detailSec").style.display="block";
   $("chartsSec").style.display="block";
   const rows=Object.values(DATA.strategies).sort((a,b)=>b.metrics.net_pnl-a.metrics.net_pnl);
@@ -596,10 +660,18 @@ window.inspectTrade=async id=>{
       cs.createPriceLine({price:w.pvp.poc,color:"#a855f7",lineWidth:1,lineStyle:3,title:"pPOC"});
       cs.createPriceLine({price:w.pvp.val,color:"#f59e0b",lineWidth:1,lineStyle:3,title:"pVAL"});
     }
-    cs.setMarkers([
-      {time:t.entry_ts+19800,position:t.side==="LONG"?"belowBar":"aboveBar",color:"#38bdf8",shape:t.side==="LONG"?"arrowUp":"arrowDown",text:t.side},
-      {time:t.exit_ts+19800,position:"aboveBar",color:t.net>=0?"#10b981":"#ef4444",shape:"circle",text:t.exit_reason}
-    ]);
+    const snapTime=rawT=>{
+      if(!w.candles.length)return rawT;
+      let best=w.candles[0].time;
+      for(const c of w.candles){if(c.time<=rawT)best=c.time; else break;}
+      return best;
+    };
+    const m1=snapTime(t.entry_ts+19800), m2=snapTime(t.exit_ts+19800);
+    const markers=[
+      {time:m1,position:t.side==="LONG"?"belowBar":"aboveBar",color:"#38bdf8",shape:t.side==="LONG"?"arrowUp":"arrowDown",text:t.side},
+      {time:m2,position:"aboveBar",color:t.net>=0?"#10b981":"#ef4444",shape:"circle",text:t.exit_reason}
+    ].sort((a,b)=>a.time-b.time);
+    cs.setMarkers(markers);
     c1.timeScale().fitContent();
     const c2=LightweightCharts.createChart($("deltaBox"),{...opt,width:$("deltaBox").clientWidth||900,height:110});
     const hs=c2.addHistogramSeries();
@@ -733,8 +805,181 @@ window.applyOptSetup=async idx=>{
   await executeBacktest(s.key,"detailSec");
 };
 
+
+let TICK_SYNC_POLL=null, TICK_RUN_POLL=null, TICK_RES=null;
+
+async function loadTickSsdStatus(){
+  try{
+    const r=await safeJson(await fetch("/api/orderflow/ticks/status"));
+    const sym=$("sym").value;
+    const c=(r.symbols&&r.symbols[sym])||{days:0,size_gb:0};
+    const modeTag=c.merged?`MERGED 1-File • ${(c.rows/1e6).toFixed(1)}M ticks`:"Daily Files";
+    $("tickSsdBadge").textContent=c.days
+      ? `VM SSD [${sym} • ${modeTag}]: ${c.days}d (${c.size_gb} GB • ${c.start} → ${c.end}) | ${r.merged_coins||0}/10 Merged (${r.total_ticks_gb||0} GB) | VM Free: ${r.free_disk_gb} GB`
+      : `VM SSD [${sym}]: Not pulled yet (${r.merged_coins||0}/10 coins on SSD • ${r.total_ticks_gb||0} GB) | VM Free: ${r.free_disk_gb} GB`;
+    const s=r.sync||{};
+    if(s.running){
+      $("tickSyncBtn").disabled=true; if($("tickSyncAllBtn"))$("tickSyncAllBtn").disabled=true;
+      $("tickRunStatus").textContent=s.msg||"Syncing ticks...";
+      $("tickBar").style.display="block";
+      $("tickFill").style.width=(s.total_files?Math.min(99,Math.round(100*s.done_files/s.total_files)):5)+"%";
+      if(!TICK_SYNC_POLL)TICK_SYNC_POLL=setInterval(loadTickSsdStatus,2000);
+    }else{
+      $("tickSyncBtn").disabled=false; if($("tickSyncAllBtn"))$("tickSyncAllBtn").disabled=false;
+      if(TICK_SYNC_POLL){
+        clearInterval(TICK_SYNC_POLL);TICK_SYNC_POLL=null;
+        $("tickFill").style.width="100%";
+        setTimeout(()=>{if(!TICK_RUN_POLL)$("tickBar").style.display="none";},1200);
+        if(s.error)showErr(s.error);
+        else if(s.msg)$("tickRunStatus").textContent=s.msg;
+      }
+    }
+  }catch(e){showErr(e.message);}
+}
+
+$("tickSyncBtn").onclick=async()=>{
+  showErr("");
+  $("tickSyncBtn").disabled=true; if($("tickSyncAllBtn"))$("tickSyncAllBtn").disabled=true;
+  $("tickRunStatus").textContent="Starting raw tick sync from 5 TB Google Drive to VM SSD...";
+  try{
+    await safeJson(await fetch("/api/orderflow/ticks/sync",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({symbol:$("sym").value,remote:"gdrive5tb"})
+    }));
+    loadTickSsdStatus();
+  }catch(e){$("tickSyncBtn").disabled=false; if($("tickSyncAllBtn"))$("tickSyncAllBtn").disabled=false;showErr(e.message);}
+};
+
+
+$("tickSyncAllBtn").onclick=async()=>{
+  if(!confirm("Pull & merge ALL 10 coins (~6 GB total) from your 5 TB Drive onto your VM SSD in the background?"))return;
+  showErr("");
+  $("tickSyncBtn").disabled=true;
+  $("tickSyncAllBtn").disabled=true;
+  $("tickRunStatus").textContent="Starting background pull & 1-file merge for all 10 coins (~6 GB)...";
+  try{
+    await safeJson(await fetch("/api/orderflow/ticks/sync",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({symbol:"ALL",remote:"gdrive5tb"})
+    }));
+    loadTickSsdStatus();
+  }catch(e){$("tickSyncBtn").disabled=false;$("tickSyncAllBtn").disabled=false;showErr(e.message);}
+};
+
+$("tickClearBtn").onclick=async()=>{
+  const sym=$("sym").value;
+  if(!confirm(`Remove local VM SSD raw tick cache for ${sym}? (Your 5 TB Google Drive archive is NOT touched.)`))return;
+  showErr("");
+  try{
+    const r=await safeJson(await fetch("/api/orderflow/ticks/clear",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({symbol:sym})
+    }));
+    $("tickRunStatus").textContent=`Cleared ${r.removed_files} raw tick files for ${sym} from VM SSD.`;
+    loadTickSsdStatus();
+  }catch(e){showErr(e.message);}
+};
+
+function renderTickComparison(res){
+  if(!res||!res.comparison)return;
+  $("tickCmpWrap").style.display="block";
+  $("tickRunPill").className="pill p-green";
+  $("tickRunPill").textContent=`${(res.ticks_processed/1e6).toFixed(1)}M Ticks • ${res.elapsed_sec}s (${res.tick_mode})`;
+  $("tickCmpBody").innerHTML=res.comparison.map(r=>{
+    const ec=r.exit_counts||{};
+    const exStr=`${ec.TP||0} / ${ec["TRAIL/BE"]||0} / ${ec.SL||0} / ${ec.TIME||0}`;
+    return `<tr class="click" onclick="selectStrat('${r.key}');$('detailSec').scrollIntoView({behavior:'smooth'})">
+      <td><strong>${r.name}</strong></td>
+      <td>${r.candle_trades} → <strong>${r.tick_trades}</strong></td>
+      <td>${r.candle_wr}% → <strong>${r.tick_wr}%</strong></td>
+      <td class="${cls(r.candle_pnl)}">${fmtM(r.candle_pnl)}</td>
+      <td class="${cls(r.tick_pnl)}">${fmtM(r.tick_pnl)}</td>
+      <td class="${cls(r.pnl_diff)}">${r.pnl_diff>=0?"+":""}${fmtM(r.pnl_diff)}</td>
+      <td class="neg">-${r.candle_dd}% → -${r.tick_dd}%</td>
+      <td class="${cls(r.tick_sharpe)}">${r.candle_sharpe} → <strong>${r.tick_sharpe}</strong></td>
+      <td class="neg">${fmtM(-r.stop_slippage_usd)}</td>
+      <td style="font-size:11px;color:var(--mut)">${exStr}</td>
+    </tr>`;
+  }).join("");
+}
+
+async function pollTickBacktest(loadIntoMain=false){
+  try{
+    const r=await safeJson(await fetch("/api/orderflow/tick-backtest/status"));
+    if(r.msg)$("tickRunStatus").textContent=r.msg;
+    if(r.running){
+      $("tickRunBtn").disabled=true;
+      $("tickStopBtn").style.display="inline-block";
+      $("tickRunPill").className="pill p-blue";
+      $("tickRunPill").textContent=`Replaying ${(r.ticks_processed/1e6).toFixed(1)}M ticks...`;
+      $("tickBar").style.display="block";
+      $("tickFill").style.width=(r.total_days?Math.min(99,Math.round(100*r.done_days/r.total_days)):5)+"%";
+      if(!TICK_RUN_POLL)TICK_RUN_POLL=setInterval(()=>pollTickBacktest(true),1500);
+    }else{
+      $("tickRunBtn").disabled=false;
+      $("tickStopBtn").style.display="none";
+      const wasPolling=!!TICK_RUN_POLL;
+      if(TICK_RUN_POLL){
+        clearInterval(TICK_RUN_POLL);TICK_RUN_POLL=null;
+        $("tickFill").style.width="100%";
+        setTimeout(()=>$("tickBar").style.display="none",1200);
+      }
+      if(r.error){
+        $("tickRunPill").className="pill p-red";
+        $("tickRunPill").textContent="Stopped / Error";
+        if(wasPolling)showErr(r.error);
+      }else if(r.result && r.result.ok){
+        TICK_RES=r.result;
+        renderTickComparison(TICK_RES);
+        if(loadIntoMain || wasPolling){
+          DATA=TICK_RES;
+          const keys=Object.keys(DATA.strategies);
+          ACTIVE_KEY=keys.sort((a,b)=>DATA.strategies[b].metrics.net_pnl-DATA.strategies[a].metrics.net_pnl)[0];
+          renderAll();
+        }
+      }
+    }
+  }catch(e){showErr(e.message);}
+}
+
+$("tickRunBtn").onclick=async()=>{
+  showErr("");
+  $("tickRunBtn").disabled=true;
+  $("tickRunStatus").textContent="Launching full millisecond tick-by-tick backtest...";
+  try{
+    await safeJson(await fetch("/api/orderflow/tick-backtest",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({
+        symbol:$("sym").value,
+        days:+$("days").value,
+        tf_min:+$("tf").value,
+        tick_mode:$("tickMode").value,
+        strategy:$("tickStrat").value,
+        capital:+$("cap").value,
+        risk_pct:+$("risk").value,
+        leverage:+$("lev").value,
+        fee_rt:+$("fee").value,
+        direction:$("dir").value,
+        sl_mult:+$("slm").value,
+        tp_mult:+$("tpm").value,
+        vol_mult:+$("volm").value,
+        cooldown:+$("cd").value,
+        use_trail:$("trail").checked,
+        sig_thresh:$("sigThresh").value===""?null:+$("sigThresh").value
+      })
+    }));
+    pollTickBacktest(true);
+  }catch(e){$("tickRunBtn").disabled=false;showErr(e.message);}
+};
+
+$("tickStopBtn").onclick=async()=>{
+  await fetch("/api/orderflow/tick-backtest/cancel",{method:"POST"});
+};
+
 loadStatus();
 pollOpt();
+loadTickSsdStatus();
+pollTickBacktest(false);
 </script>
 </body>
 </html>
