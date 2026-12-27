@@ -8,6 +8,14 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from orderflow.backtest_engine import clear_bars_cache, get_trade_window, run_all_backtests, trades_to_csv
 from orderflow.data_builder import get_cached_summary, start_sync
 from orderflow.optimizer import cancel_optimization, get_opt_status, start_optimization
+from orderflow.tick_engine import (
+    cancel_tick_backtest,
+    clear_local_ticks,
+    get_local_ticks_status,
+    get_tick_backtest_status,
+    start_local_tick_sync,
+    start_tick_backtest,
+)
 
 router = APIRouter()
 TEMPLATES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "templates")
@@ -114,3 +122,48 @@ def orderflow_export(strategy: str = Query("mtf_ignition")) -> PlainTextResponse
         media_type="text/csv",
         headers={"Content-Disposition": f"attachment; filename=orderflow_{strategy}_trades.csv"},
     )
+
+
+@router.get("/api/orderflow/ticks/status")
+def orderflow_ticks_status() -> JSONResponse:
+    return JSONResponse(get_local_ticks_status())
+
+
+@router.post("/api/orderflow/ticks/sync")
+def orderflow_ticks_sync(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+    sym = str(payload.get("symbol") or "ETHUSDT").upper()
+    remote = str(payload.get("remote") or "gdrive5tb")
+    try:
+        started = start_local_tick_sync(sym, remote=remote)
+        return JSONResponse({"started": started, **get_local_ticks_status()})
+    except Exception as exc:
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@router.post("/api/orderflow/ticks/clear")
+def orderflow_ticks_clear(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+    sym = str(payload.get("symbol") or "ETHUSDT").upper()
+    try:
+        return JSONResponse(clear_local_ticks(sym))
+    except Exception as exc:
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@router.post("/api/orderflow/tick-backtest")
+def orderflow_tick_backtest(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+    started = start_tick_backtest(payload)
+    return JSONResponse({"started": started, **get_tick_backtest_status()})
+
+
+@router.post("/api/orderflow/tick-backtest/cancel")
+def orderflow_tick_backtest_cancel() -> JSONResponse:
+    stopped = cancel_tick_backtest()
+    return JSONResponse({"stopped": stopped, **get_tick_backtest_status()})
+
+
+@router.get("/api/orderflow/tick-backtest/status")
+def orderflow_tick_backtest_status() -> JSONResponse:
+    st = get_tick_backtest_status()
+    if st.get("result") and st["result"].get("ok"):
+        _LAST_RUN["data"] = st["result"]
+    return JSONResponse(st)
