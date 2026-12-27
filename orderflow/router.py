@@ -35,7 +35,12 @@ def inject_orderflow_nav(html: str) -> str:
     new_open = re.sub(r'class="\s+"', 'class=""', new_open)
     new_label = "6. Order Flow Backtest" if re.search(r'5\.', label) else "Order Flow Backtest"
     new_tag = f"{new_open}{new_label}{close_tag}"
-    return html[:m.end()] + "\n      " + new_tag + html[m.end():]
+    bp_open = re.sub(r'href=["\']/live["\']', 'href="/bybit-paper"', open_tag, flags=re.I)
+    bp_open = re.sub(r'\b(active|act|nav-active)\b', '', bp_open)
+    bp_open = re.sub(r'class="\s+"', 'class=""', bp_open)
+    bp_label = "7. Bybit Paper Trading" if re.search(r'5\.', label) else "Bybit Paper Trading"
+    bp_tag = f"{bp_open}{bp_label}{close_tag}"
+    return html[:m.end()] + "\n      " + new_tag + "\n      " + bp_tag + html[m.end():]
 
 
 @router.get("/orderflow", response_class=HTMLResponse)

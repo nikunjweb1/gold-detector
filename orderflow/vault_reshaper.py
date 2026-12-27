@@ -250,7 +250,7 @@ def collapse_merged_file_lossless(
     t0 = time.time()
 
     con = duckdb.connect(":memory:")
-    con.execute("SET memory_limit='260MB'; SET threads=1;")
+    os.makedirs("/tmp/duckdb_spill", exist_ok=True); con.execute("SET memory_limit='300MB'; SET threads=1; SET preserve_insertion_order=false; SET temp_directory='/tmp/duckdb_spill';")
     try:
         if progress_cb:
             progress_cb(f"Scanning {sym} baseline conservation stats...")
@@ -524,7 +524,7 @@ def run_drive_rollup(
 
                 sql_in = "[" + ",".join("'" + p.replace("'", "''") + "'" for p in local_parts) + "]"
                 con = duckdb.connect(":memory:")
-                con.execute("SET memory_limit='260MB'; SET threads=1;")
+                os.makedirs("/tmp/duckdb_spill", exist_ok=True); con.execute("SET memory_limit='300MB'; SET threads=1; SET preserve_insertion_order=false; SET temp_directory='/tmp/duckdb_spill';")
                 try:
                     pre_vol = float(con.execute(f"SELECT SUM(size) FROM read_parquet({sql_in})").fetchone()[0] or 0.0)
                     con.execute(f"""
@@ -615,7 +615,7 @@ def run_drive_rollup(
                     continue
 
                 con = duckdb.connect(":memory:")
-                con.execute("SET memory_limit='260MB'; SET threads=1; SET preserve_insertion_order=true;")
+                os.makedirs("/tmp/duckdb_spill", exist_ok=True); con.execute("SET memory_limit='300MB'; SET threads=1; SET preserve_insertion_order=true; SET temp_directory='/tmp/duckdb_spill';")
                 try:
                     if os.path.exists(arch_local):
                         arch_max_ts = int(
