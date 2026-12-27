@@ -258,6 +258,7 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
       <button class="btn btn-s" id="tickSyncAllBtn" title="Pull & compact all 10 coins (~6 GB total) onto VM SSD in background">Pull All 10 (~6 GB)</button>
       <button class="btn btn-p" id="tickRunBtn">2. Run Tick-by-Tick Backtest</button>
       <button class="btn btn-r" id="tickStopBtn" style="display:none">Stop</button>
+      <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:#cbd5e1;padding-bottom:7px;cursor:pointer" title="Zero-SSD Mode: pulls the coin's 1 lossless archive from 5TB Drive if missing, runs the tick backtest, and deletes the local VM SSD copy immediately after finishing (5TB Drive stays untouched)."><input type="checkbox" id="tickZeroSsd"> Auto-Fetch &amp; Delete VM Copy</label>
       <button class="btn btn-s" id="tickClearBtn" title="Delete local SSD raw tick cache for selected coin (5TB Drive backup stays untouched)">Free Coin SSD</button>
     </div>
     <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;font-size:12px;color:var(--mut);flex-wrap:wrap;gap:6px">
@@ -430,7 +431,7 @@ function showErr(msg){
 }
 
 $("beginnerToggle").onchange=e=>document.body.classList.toggle("pro-mode",!e.target.checked);
-$("curr").onchange=()=>{if(DATA)renderAll();if(OPT_RES)renderOptResult(OPT_RES);if(TICK_RES)renderTickComparison(TICK_RES);};
+$("curr").onchange=()=>{if(DATA)renderAll();if(OPT_RES)renderOptResult(OPT_RES);if(TICK_RES)renderTickComparison(TICK_RES); loadTickSsdStatus();};
 $("tradeFilter").onchange=()=>{if(DATA)renderTrades();};
 
 async function safeJson(resp){
@@ -813,7 +814,7 @@ async function loadTickSsdStatus(){
     const r=await safeJson(await fetch("/api/orderflow/ticks/status"));
     const sym=$("sym").value;
     const c=(r.symbols&&r.symbols[sym])||{days:0,size_gb:0};
-    const modeTag=c.merged?`MERGED 1-File • ${(c.rows/1e6).toFixed(1)}M ticks`:"Daily Files";
+    const modeTag=c.merged?`${c.sweep_collapsed?"LOSSLESS SWEEP 1-File":"MERGED 1-File"} • ${(c.rows/1e6).toFixed(1)}M ticks`:"Daily Files";
     $("tickSsdBadge").textContent=c.days
       ? `VM SSD [${sym} • ${modeTag}]: ${c.days}d (${c.size_gb} GB • ${c.start} → ${c.end}) | ${r.merged_coins||0}/10 Merged (${r.total_ticks_gb||0} GB) | VM Free: ${r.free_disk_gb} GB`
       : `VM SSD [${sym}]: Not pulled yet (${r.merged_coins||0}/10 coins on SSD • ${r.total_ticks_gb||0} GB) | VM Free: ${r.free_disk_gb} GB`;
@@ -965,7 +966,8 @@ $("tickRunBtn").onclick=async()=>{
         vol_mult:+$("volm").value,
         cooldown:+$("cd").value,
         use_trail:$("trail").checked,
-        sig_thresh:$("sigThresh").value===""?null:+$("sigThresh").value
+        sig_thresh:$("sigThresh").value===""?null:+$("sigThresh").value,
+        auto_fetch_cleanup:$("tickZeroSsd").checked
       })
     }));
     pollTickBacktest(true);
