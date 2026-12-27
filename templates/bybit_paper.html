@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Bybit Paper Trading Terminal — Gold Detector</title>
+<title>Bybit Paper Trading &amp; Algo Control Center — Gold Detector</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 <style>
@@ -35,6 +35,7 @@ body{margin:0;background:var(--bg);color:var(--txt);font:12px/1.4 Inter,system-u
 .pos{color:var(--grn)!important;font-weight:700}
 .neg{color:var(--red)!important;font-weight:700}
 .amb{color:var(--amb)!important;font-weight:700}
+.blu{color:var(--blu)!important;font-weight:700}
 .mut{color:var(--mut)}
 .pill{display:inline-block;padding:2px 7px;border-radius:99px;font-size:10.5px;font-weight:700}
 .p-grn{background:rgba(14,203,129,.16);color:var(--grn)}
@@ -43,14 +44,14 @@ body{margin:0;background:var(--bg);color:var(--txt);font:12px/1.4 Inter,system-u
 .p-blu{background:rgba(56,189,248,.16);color:var(--blu)}
 .p-mut{background:#1f283b;color:var(--mut)}
 
-.view{display:none;padding:10px 12px 28px;max-width:1680px;margin:0 auto}
+.view{display:none;padding:10px 12px 32px;max-width:1680px;margin:0 auto}
 .view.act{display:block}
 .term-grid{display:grid;grid-template-columns:245px minmax(0,1fr) 235px 295px;gap:8px;align-items:stretch}
 @media(max-width:1320px){.term-grid{grid-template-columns:220px minmax(0,1fr) 290px}}
 @media(max-width:1024px){.term-grid{grid-template-columns:1fr}}
 
 .panel{background:var(--card);border:1px solid var(--bdr);border-radius:8px;padding:10px;display:flex;flex-direction:column}
-.panel h4{margin:0 0 8px;font-size:12px;text-transform:uppercase;letter-spacing:.4px;color:var(--mut);display:flex;justify-content:space-between;align-items:center}
+.panel h4{margin:0 0 8px;font-size:12px;text-transform:uppercase;letter-spacing:.4px;color:var(--mut);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
 
 input,select,textarea{background:var(--bg);color:var(--txt);border:1px solid var(--bdr);border-radius:5px;padding:6px 8px;font-size:12px;width:100%}
 input:focus,select:focus,textarea:focus{outline:none;border-color:var(--amb)}
@@ -110,16 +111,32 @@ table.data th{color:var(--mut);font-size:10.5px;text-transform:uppercase}
 .grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:12px}
 .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px}
 .grid2{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-bottom:12px}
-@media(max-width:1000px){.grid4,.grid3,.grid2{grid-template-columns:1fr}}
+@media(max-width:1080px){.grid4,.grid3,.grid2{grid-template-columns:1fr}}
 .kpi{background:var(--card);border:1px solid var(--bdr);border-radius:8px;padding:11px}
 .kpi h5{margin:0 0 6px;color:var(--blu);font-size:11px;text-transform:uppercase}
 .kv{display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px dashed #222c42}
 .kv:last-child{border:none}
 .ch{position:relative;height:240px}
 
-.modal-bg{display:none;position:fixed;inset:0;background:rgba(0,0,0,.68);z-index:50;align-items:center;justify-content:center;padding:14px}
+.algo-cards{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px}
+@media(max-width:1280px){.algo-cards{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:820px){.algo-cards{grid-template-columns:1fr}}
+.acard{background:var(--card2);border:1px solid var(--bdr);border-radius:8px;padding:12px;display:flex;flex-direction:column;gap:7px}
+.acard.run{border-color:rgba(14,203,129,.55)}
+.acard.pau{border-color:rgba(240,185,11,.45)}
+.acard-hdr{display:flex;justify-content:space-between;align-items:flex-start;gap:6px}
+.acard-metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;background:var(--bg2);border-radius:6px;padding:7px;font-size:11px}
+.acard-metrics div{display:flex;flex-direction:column}
+.acard-metrics small{color:var(--mut);font-size:10px}
+.acard-btns{display:flex;gap:5px;flex-wrap:wrap;margin-top:auto}
+.stop-banner{display:none;background:rgba(246,70,93,.18);border:1px solid var(--red);color:#fecaca;padding:10px 14px;border-radius:8px;margin-bottom:10px;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.sym-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:5px;margin-top:4px}
+.sym-chk{display:flex;align-items:center;gap:4px;background:var(--bg);border:1px solid var(--bdr);padding:4px 6px;border-radius:4px;font-size:11px;cursor:pointer}
+.sym-chk input{width:auto;margin:0}
+
+.modal-bg{display:none;position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:60;align-items:center;justify-content:center;padding:14px}
 .modal-bg.open{display:flex}
-.modal{background:var(--card);border:1px solid var(--bdr);border-radius:10px;padding:16px;width:100%;max-width:480px;max-height:90vh;overflow-y:auto}
+.modal{background:var(--card);border:1px solid var(--bdr);border-radius:10px;padding:16px;width:100%;max-width:680px;max-height:92vh;overflow-y:auto}
 </style>
 </head>
 <body>
@@ -142,10 +159,10 @@ table.data th{color:var(--mut);font-size:10.5px;text-transform:uppercase}
 <div class="subbar">
   <div class="tabs">
     <button class="tab-btn act" onclick="switchView('trade',this)">Trade Terminal</button>
+    <button class="tab-btn" onclick="switchView('algo',this)">Algo Control Center</button>
     <button class="tab-btn" onclick="switchView('perf',this)">Performance Dashboard</button>
     <button class="tab-btn" onclick="switchView('tools',this)">Calculators &amp; Journal</button>
-    <button class="tab-btn" onclick="switchView('bots',this)">Strategy Forward-Tester</button>
-    <button class="tab-btn" onclick="switchView('account',this)">Paper Account &amp; Ledger</button>
+    <button class="tab-btn" onclick="switchView('account',this)">Paper Account &amp; Backups</button>
   </div>
   <div class="acct-strip">
     <span>Wallet:<strong id="sWallet">$0.00</strong></span>
@@ -161,7 +178,6 @@ table.data th{color:var(--mut);font-size:10.5px;text-transform:uppercase}
 <!-- ======================= VIEW 1: TRADE TERMINAL ======================= -->
 <div id="view-trade" class="view act">
   <div class="term-grid">
-    <!-- LEFT: Watchlist & Search -->
     <div class="panel">
       <h4><span>Markets (Bybit USDT Perp)</span><span id="wlCount" class="mut">10</span></h4>
       <input id="wlSearch" placeholder="Search symbol (e.g. BTC, ETH)..." oninput="renderWatchlist()">
@@ -172,7 +188,6 @@ table.data th{color:var(--mut);font-size:10.5px;text-transform:uppercase}
       <div id="wlBody" class="wl-list"></div>
     </div>
 
-    <!-- CENTER: Ticker Header + Live Candlestick Chart -->
     <div class="panel">
       <div class="ticker-bar">
         <div class="tk-item">
@@ -201,7 +216,6 @@ table.data th{color:var(--mut);font-size:10.5px;text-transform:uppercase}
       <div id="mainChart" style="height:415px;width:100%"></div>
     </div>
 
-    <!-- MIDDLE-RIGHT: Live L2 Order Book & Recent Trades -->
     <div class="panel">
       <h4><span>Order Book (L2)</span><span id="obSpread" class="mut">Spread -</span></h4>
       <table class="ob-table">
@@ -214,15 +228,12 @@ table.data th{color:var(--mut);font-size:10.5px;text-transform:uppercase}
       </table>
       <h4 style="margin-top:8px"><span>Recent Trades</span><span class="mut">Live Tape</span></h4>
       <div style="overflow-y:auto;max-height:145px">
-        <table class="ob-table">
-          <tbody id="tradeTape"></tbody>
-        </table>
+        <table class="ob-table"><tbody id="tradeTape"></tbody></table>
       </div>
     </div>
 
-    <!-- RIGHT: Order Ticket -->
     <div class="panel">
-      <h4><span>Simulated Order Ticket</span><span class="pill p-amb">PAPER</span></h4>
+      <h4><span>Simulated Order Ticket</span><span class="pill p-amb">MANUAL PAPER</span></h4>
       <div class="seg">
         <button id="mmIso" class="act" onclick="setMarginMode('ISOLATED')">Isolated</button>
         <button id="mmCross" onclick="setMarginMode('CROSS')">Cross</button>
@@ -245,7 +256,6 @@ table.data th{color:var(--mut);font-size:10.5px;text-transform:uppercase}
           <input id="oLev" type="number" min="1" max="100" step="1" value="10" oninput="refreshPreview()">
         </div>
       </div>
-
       <div id="trigWrap" style="display:none;grid-template-columns:1fr 90px;gap:6px">
         <div><label class="fl">Trigger Price</label><input id="oTrig" type="number" step="any" placeholder="Trigger USDT"></div>
         <div><label class="fl">Trigger By</label><select id="oTrigBy"><option value="MARK">Mark</option><option value="LAST">Last</option></select></div>
@@ -258,7 +268,6 @@ table.data th{color:var(--mut);font-size:10.5px;text-transform:uppercase}
         <label class="fl">Limit Price (USDT)</label>
         <input id="oPrice" type="number" step="any" placeholder="Click Orderbook or enter" oninput="refreshPreview()">
       </div>
-
       <label class="fl">Quantity (<span id="oUnit">BTC</span>)</label>
       <input id="oQty" type="number" step="any" value="0.05" oninput="refreshPreview()">
       <div class="pct-row">
@@ -267,17 +276,14 @@ table.data th{color:var(--mut);font-size:10.5px;text-transform:uppercase}
         <button onclick="sizeByPct(0.50)">50%</button>
         <button onclick="sizeByPct(0.95)">Max</button>
       </div>
-
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:4px">
         <div><label class="fl">Take-Profit (opt)</label><input id="oTp" type="number" step="any" placeholder="TP Price" oninput="refreshPreview()"></div>
         <div><label class="fl">Stop-Loss (opt)</label><input id="oSl" type="number" step="any" placeholder="SL Price" oninput="refreshPreview()"></div>
       </div>
-
       <div style="display:flex;gap:12px;margin-top:7px;font-size:11px;color:var(--mut)">
         <label style="display:flex;align-items:center;gap:4px;cursor:pointer"><input id="oReduce" type="checkbox" style="width:auto"> Reduce-Only</label>
         <label style="display:flex;align-items:center;gap:4px;cursor:pointer"><input id="oPost" type="checkbox" style="width:auto"> Post-Only</label>
       </div>
-
       <div class="prev-box">
         <div class="prev-kv"><span class="mut">Est. Margin (IM)</span><strong id="pMargin">-</strong></div>
         <div class="prev-kv"><span class="mut">Est. Entry / Exit Fee</span><strong id="pFees">-</strong></div>
@@ -285,7 +291,6 @@ table.data th{color:var(--mut);font-size:10.5px;text-transform:uppercase}
         <div class="prev-kv"><span class="mut">Risk : Reward</span><strong id="pRr">-</strong></div>
         <div class="prev-kv"><span class="mut">Risk Tier / MMR</span><strong id="pTier">-</strong></div>
       </div>
-
       <div class="seg" style="margin-top:4px;gap:6px">
         <button class="btn btn-long" onclick="submitOrder('BUY')">Buy / Long</button>
         <button class="btn btn-short" onclick="submitOrder('SELL')">Sell / Short</button>
@@ -294,11 +299,10 @@ table.data th{color:var(--mut);font-size:10.5px;text-transform:uppercase}
     </div>
   </div>
 
-  <!-- BOTTOM: Positions / Open Orders / Order History / Executions / Funding -->
   <div class="panel" style="margin-top:8px">
     <div class="bot-tabs">
       <div>
-        <button class="btab act" onclick="switchBotTab('positions',this)">Open Positions (<span id="cntPos">0</span>)</button>
+        <button class="btab act" onclick="switchBotTab('positions',this)">Open Sub-Positions (<span id="cntPos">0</span>)</button>
         <button class="btab" onclick="switchBotTab('open_orders',this)">Open Orders (<span id="cntOrd">0</span>)</button>
         <button class="btab" onclick="switchBotTab('order_hist',this)">Order History</button>
         <button class="btab" onclick="switchBotTab('executions',this)">Trade Executions</button>
@@ -310,15 +314,105 @@ table.data th{color:var(--mut);font-size:10.5px;text-transform:uppercase}
   </div>
 </div>
 
-<!-- ======================= VIEW 2: PERFORMANCE DASHBOARD ======================= -->
+<!-- ======================= VIEW 2: ALGO CONTROL CENTER ======================= -->
+<div id="view-algo" class="view">
+  <div id="stopAllBanner" class="stop-banner">
+    <div><strong>EMERGENCY STOP ALL (SAFE FREEZE) ACTIVE:</strong> <span id="stopAllMsg"></span></div>
+    <button class="btn btn-long btn-sm" onclick="clearStopAll()">Clear Freeze &amp; Unlock Algos</button>
+  </div>
+
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+    <div>
+      <h3 style="margin:0;color:var(--amb)">Algo Trading Control Center — Automated Order-Flow Forward Tester</h3>
+      <div class="mut" style="font-size:11.5px">Independent virtual sub-positions per algorithm • 9-Point Risk Circuit Breakers • Exact Backtest Exit Parity (+1.2R BE / +1.8R ATR Trail / Max Hold)</div>
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <button class="btn btn-long" onclick="openAlgoEditor(null)">+ New Algorithm</button>
+      <button class="btn btn-sec" onclick="openPortfolioRiskModal()">Portfolio Risk Caps</button>
+      <button class="btn btn-sec" onclick="runBackupNow()">Backup DB Now</button>
+      <button class="btn btn-short" onclick="triggerStopAll()" title="Safe Freeze: pauses all algos & cancels pending entry orders while keeping SL/TP/Trail active on open positions">EMERGENCY STOP ALL</button>
+      <button class="btn btn-sec" style="border-color:var(--red);color:#fca5a5" onclick="triggerFlattenAll()" title="Explicitly market-close ALL open positions">Flatten All</button>
+    </div>
+  </div>
+
+  <!-- Control Center KPI Grid -->
+  <div class="grid4" id="algoKpis"></div>
+
+  <!-- Strategy Cards -->
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+    <h4 style="margin:0;color:var(--blu);text-transform:uppercase;font-size:12px">Configured Algorithms (Isolated Sub-Positions &amp; Performance)</h4>
+    <span class="mut" style="font-size:11px">Tip: You can also click "Deploy Live" on any winning row in <a href="/orderflow" style="color:var(--blu)">6. Order Flow Backtest</a>.</span>
+  </div>
+  <div id="algoCardsWrap" class="algo-cards"></div>
+
+  <!-- Backtest vs Live Forward-Test Comparison -->
+  <div class="panel" style="margin-bottom:12px">
+    <h4><span>Backtest vs. Live Forward-Test Comparison (Edge Degradation Monitor)</span><button class="btn btn-sec btn-sm" onclick="loadAlgoDashboard()">Refresh</button></h4>
+    <div style="overflow-x:auto">
+      <table class="data">
+        <thead>
+          <tr>
+            <th>Algorithm</th><th>Status</th><th>Trades (BT → Fwd)</th>
+            <th>Win Rate (BT → Fwd | Δ)</th><th>Expectancy (BT → Fwd | Δ)</th>
+            <th>Exec Cost/Trade (BT → Fwd)</th><th>Max DD % (BT → Fwd)</th>
+            <th>Avg Hold Min (BT → Fwd)</th><th>Live Net PnL</th><th>Verdict</th>
+          </tr>
+        </thead>
+        <tbody id="btVsFwdBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Live Activity Feed + Automated Market Scanner Telemetry -->
+  <div class="grid2">
+    <div class="panel">
+      <h4>
+        <span>Real-Time Activity Feed</span>
+        <div style="display:flex;gap:5px">
+          <select id="evAlgoFlt" style="width:auto;padding:3px 6px;font-size:11px" onchange="renderAlgoEvents()"><option value="">All Algos</option></select>
+          <select id="evTypeFlt" style="width:auto;padding:3px 6px;font-size:11px" onchange="renderAlgoEvents()">
+            <option value="">All Events</option>
+            <option value="NEW_SIGNAL">NEW_SIGNAL</option>
+            <option value="SIGNAL_REJECTED">SIGNAL_REJECTED</option>
+            <option value="ORDER_SUBMITTED">ORDER_SUBMITTED</option>
+            <option value="ORDER_FILLED">ORDER_FILLED</option>
+            <option value="POSITION_CLOSED">POSITION_CLOSED</option>
+            <option value="BREAKEVEN_MOVED">BREAKEVEN_MOVED</option>
+            <option value="TRAILING_ACTIVATED">TRAILING_ACTIVATED</option>
+            <option value="RISK_LIMIT_REACHED">RISK_LIMIT_REACHED</option>
+            <option value="DATA_CONNECTION_LOST">DATA_CONNECTION_LOST</option>
+          </select>
+        </div>
+      </h4>
+      <div style="overflow-y:auto;max-height:310px">
+        <table class="data">
+          <thead><tr><th>Time (IST)</th><th>Event</th><th>Algo</th><th>Symbol</th><th>Details</th></tr></thead>
+          <tbody id="algoEventsBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h4><span>Live Market Scanner Telemetry (Top 10 Bybit USDT Perps)</span><span id="scanMeta" class="mut"></span></h4>
+      <div style="overflow-y:auto;max-height:310px">
+        <table class="data">
+          <thead><tr><th>Symbol</th><th>Feed</th><th>Last</th><th>24h %</th><th>Spread %</th><th>24h Vol</th><th>Funding</th><th>Warmed TFs</th></tr></thead>
+          <tbody id="scannerBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ======================= VIEW 3: PERFORMANCE DASHBOARD ======================= -->
 <div id="view-perf" class="view">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-    <h3 style="margin:0;color:var(--amb)">Paper Trading Performance Dashboard (Forward-Test Analytics)</h3>
+    <h3 style="margin:0;color:var(--amb)">Paper Trading Performance Dashboard (Combined Portfolio &amp; Per-Algo)</h3>
     <button class="btn btn-sec btn-sm" onclick="loadPerformance()">Refresh Metrics</button>
   </div>
   <div class="grid4" id="perfKpis"></div>
   <div class="grid2">
-    <div class="panel"><h4>Equity Curve (Virtual USDT)</h4><div class="ch"><canvas id="chEq"></canvas></div></div>
+    <div class="panel"><h4>Portfolio Equity Curve (Virtual USDT)</h4><div class="ch"><canvas id="chEq"></canvas></div></div>
     <div class="panel"><h4>Underwater Drawdown (%)</h4><div class="ch"><canvas id="chDd"></canvas></div></div>
   </div>
   <div class="grid2">
@@ -331,14 +425,14 @@ table.data th{color:var(--mut);font-size:10.5px;text-transform:uppercase}
     </div>
   </div>
   <div class="panel">
-    <h4>Strategy-Wise Forward-Test Performance (Separated from Historical Backtests)</h4>
+    <h4>Algorithm / Strategy Comparison (Isolated Forward-Test Results)</h4>
     <div style="overflow-x:auto">
-      <table class="data"><thead><tr><th>Strategy</th><th>Trades</th><th>Win %</th><th>PF</th><th>Expectancy</th><th>Fees Paid</th><th>Net PnL</th></tr></thead><tbody id="perfStratBody"></tbody></table>
+      <table class="data"><thead><tr><th>Algorithm / Source</th><th>Trades</th><th>Win %</th><th>PF</th><th>Expectancy</th><th>Max DD %</th><th>Avg Hold</th><th>Fees</th><th>Funding</th><th>Net PnL</th></tr></thead><tbody id="perfStratBody"></tbody></table>
     </div>
   </div>
 </div>
 
-<!-- ======================= VIEW 3: CALCULATORS & TRADE JOURNAL ======================= -->
+<!-- ======================= VIEW 4: CALCULATORS & TRADE JOURNAL ======================= -->
 <div id="view-tools" class="view">
   <div class="grid2">
     <div class="panel">
@@ -377,49 +471,17 @@ table.data th{color:var(--mut);font-size:10.5px;text-transform:uppercase}
   </div>
 
   <div class="panel">
-    <h4><span>Automated Trade Journal (Click Edit to Add Strategy, Reasons, Mistakes &amp; Screenshots)</span><button class="btn btn-sec btn-sm" onclick="loadJournal()">Refresh</button></h4>
+    <h4><span>Automated Trade Journal (Saved Permanently Outside Git Repo)</span><button class="btn btn-sec btn-sm" onclick="loadJournal()">Refresh</button></h4>
     <div style="overflow-x:auto">
       <table class="data">
-        <thead><tr><th>Closed (IST)</th><th>Symbol</th><th>Side</th><th>Strategy</th><th>Qty</th><th>Entry → Exit</th><th>Net PnL</th><th>Entry / Exit Reason</th><th>Notes &amp; Mistakes</th><th>Action</th></tr></thead>
+        <thead><tr><th>Closed (IST)</th><th>Algo</th><th>Symbol</th><th>Side</th><th>Strategy</th><th>Qty</th><th>Entry → Exit</th><th>R-Mult</th><th>Net PnL</th><th>Reasons / Notes</th><th>Action</th></tr></thead>
         <tbody id="journalBody"></tbody>
       </table>
     </div>
   </div>
 </div>
 
-<!-- ======================= VIEW 4: STRATEGY FORWARD-TESTER ======================= -->
-<div id="view-bots" class="view">
-  <div class="panel" style="margin-bottom:10px">
-    <h4>Live Order-Flow Strategy Forward-Tester (Reuses Existing `orderflow/strategies.py` Engine)</h4>
-    <div class="grid4">
-      <div><label class="fl">Symbol</label><select id="bSym"></select></div>
-      <div><label class="fl">Order-Flow Strategy</label><select id="bStrat"></select></div>
-      <div><label class="fl">Timeframe</label><select id="bTf"><option value="5">5m</option><option value="15" selected>15m</option><option value="30">30m</option><option value="60">1H</option></select></div>
-      <div><label class="fl">Direction</label><select id="bDir"><option value="BOTH">Long + Short</option><option value="LONG">Long Only</option><option value="SHORT">Short Only</option></select></div>
-      <div><label class="fl">Risk / Trade %</label><input id="bRisk" type="number" step="0.1" value="1.0"></div>
-      <div><label class="fl">Leverage (x)</label><input id="bLev" type="number" step="1" value="3"></div>
-      <div><label class="fl">SL / TP / Vol Mult</label><div style="display:flex;gap:4px"><input id="bSl" type="number" step="0.1" value="1.0"><input id="bTp" type="number" step="0.1" value="1.8"><input id="bVol" type="number" step="0.1" value="1.6"></div></div>
-      <div style="display:flex;align-items:end;gap:6px">
-        <label style="display:flex;align-items:center;gap:4px;font-size:11px;padding-bottom:6px"><input id="bTrail" type="checkbox" checked style="width:auto"> Trail</label>
-        <button class="btn btn-long" style="flex:1" onclick="saveBot(true)">Enable Live Forward-Test</button>
-      </div>
-    </div>
-  </div>
-  <div class="grid2">
-    <div class="panel">
-      <h4>Configured Forward-Test Bots</h4>
-      <table class="data"><thead><tr><th>Symbol</th><th>Strategy</th><th>TF</th><th>Risk / Lev</th><th>Status</th><th>Signals</th><th>Actions</th></tr></thead><tbody id="botsBody"></tbody></table>
-    </div>
-    <div class="panel">
-      <h4>Live Signal Audit Log (Forward-Testing Only)</h4>
-      <div style="overflow-y:auto;max-height:300px">
-        <table class="data"><thead><tr><th>Time (IST)</th><th>Symbol</th><th>Strategy</th><th>Status</th><th>Detail</th></tr></thead><tbody id="sigLogBody"></tbody></table>
-      </div>
-    </div>
-  </div>
-</div>
-
-<!-- ======================= VIEW 5: ACCOUNT & LEDGER ======================= -->
+<!-- ======================= VIEW 5: ACCOUNT, LEDGER & ZERO-WIPE BACKUPS ======================= -->
 <div id="view-account" class="view">
   <div class="grid3">
     <div class="panel">
@@ -431,14 +493,15 @@ table.data th{color:var(--mut);font-size:10.5px;text-transform:uppercase}
         <button class="btn btn-short" onclick="withdrawFunds()">Withdraw Virtual</button>
       </div>
       <hr style="border-color:var(--bdr);margin:12px 0">
-      <label class="fl">Reset Account Balance (USDT)</label>
+      <label class="fl">Reset Account Balance (Preserves Algo Configs &amp; Presets)</label>
       <div style="display:flex;gap:6px">
         <input id="aResetBal" type="number" value="100000">
         <button class="btn btn-amb" onclick="resetAccount()">Reset Paper Account</button>
       </div>
     </div>
+
     <div class="panel">
-      <h4>Configurable Bybit Fee Rates</h4>
+      <h4>Configurable Bybit Fee Rates &amp; Ledger Audit</h4>
       <label class="fl">Maker Fee Rate (default 0.0002 = 0.02%)</label>
       <input id="aMaker" type="number" step="0.00005" value="0.0002">
       <label class="fl">Taker Fee Rate (default 0.00055 = 0.055%)</label>
@@ -448,43 +511,41 @@ table.data th{color:var(--mut);font-size:10.5px;text-transform:uppercase}
       <button class="btn btn-sec" onclick="runAudit()">Verify Double-Entry Ledger Reconciliation</button>
       <div id="auditOut" class="prev-box" style="margin-top:6px">Click above to audit ledger sum vs. wallet balance.</div>
     </div>
+
     <div class="panel">
-      <h4>Paper Account Isolation Notice</h4>
-      <div class="prev-box" style="line-height:1.6">
-        <div>• <strong>Market Data:</strong> Live Bybit V5 Public Linear WebSocket &amp; REST (<span class="pos">EXCHANGE_MARKET_DATA</span>)</div>
-        <div>• <strong>Order Execution:</strong> 100% local SQLite simulator (<span class="amb">SIMULATED_PAPER_EXECUTION</span>)</div>
-        <div>• <strong>Zero Real-Money Risk:</strong> Strictly air-gapped from <code>live_vault.py</code> and real API keys.</div>
-        <div>• <strong>Persistence:</strong> SQLite WAL ledger survives refreshes &amp; server restarts.</div>
+      <h4><span>Permanent Storage &amp; Cloud Backups</span><button class="btn btn-long btn-sm" onclick="runBackupNow()">Backup Now</button></h4>
+      <div id="backupInfo" class="prev-box" style="line-height:1.55">Loading backup status...</div>
+      <div style="overflow-y:auto;max-height:125px">
+        <table class="data"><thead><tr><th>Snapshot File</th><th>Size</th></tr></thead><tbody id="backupListBody"></tbody></table>
       </div>
     </div>
   </div>
+
   <div class="panel">
     <h4>Account Transaction Ledger (Double-Entry Audit Log)</h4>
     <div style="overflow-x:auto;max-height:360px">
-      <table class="data"><thead><tr><th>Time (IST)</th><th>Type</th><th>Symbol</th><th>Amount (USDT)</th><th>Balance After</th><th>Note</th></tr></thead><tbody id="ledgerBody"></tbody></table>
+      <table class="data"><thead><tr><th>Time (IST)</th><th>Algo</th><th>Type</th><th>Symbol</th><th>Amount (USDT)</th><th>Balance After</th><th>Note</th></tr></thead><tbody id="ledgerBody"></tbody></table>
     </div>
   </div>
 </div>
 
-<!-- ======================= MODALS (Edit TP/SL, Modify Order, Edit Journal) ======================= -->
+<!-- ======================= MODALS ======================= -->
 <div id="modalBg" class="modal-bg" onclick="if(event.target===this)closeModal()">
   <div class="modal" id="modalBox"></div>
 </div>
 
 <script>
 const $=id=>document.getElementById(id);
+const TOP10=["BTCUSDT","ETHUSDT","SOLUSDT","XRPUSDT","BNBUSDT","DOGEUSDT","SUIUSDT","ADAUSDT","AVAXUSDT","LINKUSDT"];
 let ACTIVE_SYM="BTCUSDT", ACTIVE_TF=15, MARGIN_MODE="ISOLATED", WL_MODE="ALL", BOT_TAB="positions";
-let STATE=null, FAVORITES=["BTCUSDT","ETHUSDT","SOLUSDT"], CHART=null, CS=null, VS=null, PRICE_LINES=[], PCHARTS={};
+let STATE=null, ALGO_DASH=null, FAVORITES=["BTCUSDT","ETHUSDT","SOLUSDT"], CHART=null, CS=null, VS=null, PRICE_LINES=[], PCHARTS={};
 let WS=null, POLL_TMR=null;
 
 const fmt=(v,d=2)=>Number(v||0).toLocaleString(undefined,{minimumFractionDigits:d,maximumFractionDigits:d});
 const fmtUsd=v=>(Number(v||0)<0?"-$":"$")+Math.abs(Number(v||0)).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
 const cls=v=>Number(v||0)>0?"pos":(Number(v||0)<0?"neg":"");
-const istTime=ms=>{
-  if(!ms)return "-";
-  const d=new Date(Number(ms)+19800000);
-  return d.toISOString().slice(5,19).replace("T"," ");
-};
+const istTime=ms=>{if(!ms)return "-";const d=new Date(Number(ms)+19800000);return d.toISOString().slice(5,19).replace("T"," ");};
+const esc=s=>String(s||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
 
 async function api(url, opts={}){
   const r=await fetch(url,{headers:{"Content-Type":"application/json"},...opts});
@@ -509,10 +570,10 @@ function switchView(name, btn){
   document.querySelectorAll(".tab-btn").forEach(b=>b.classList.remove("act"));
   $("view-"+name).classList.add("act");
   if(btn)btn.classList.add("act");
+  if(name==="algo")loadAlgoDashboard();
   if(name==="perf")loadPerformance();
   if(name==="tools")loadJournal();
-  if(name==="bots"&&STATE)renderBots(STATE.bots);
-  if(name==="account"&&STATE)renderLedger(STATE.ledger);
+  if(name==="account"){if(STATE)renderLedger(STATE.ledger);loadBackupStatus();}
 }
 
 function initChart(){
@@ -545,39 +606,27 @@ async function loadKlines(){
 }
 
 function drawPositionLines(){
-  if(!CS||!STATE)return;
+  if(!CS||!STATE||!STATE.account)return;
   PRICE_LINES.forEach(pl=>{try{CS.removePriceLine(pl);}catch(_){}});
   PRICE_LINES=[];
-  const pos=(STATE.account.positions||[]).find(p=>p.symbol===ACTIVE_SYM);
-  if(!pos)return;
-  PRICE_LINES.push(CS.createPriceLine({price:pos.avg_entry_price,color:"#38bdf8",lineWidth:1.5,title:`${pos.side} ENTRY`}));
-  if(pos.liq_price>0)PRICE_LINES.push(CS.createPriceLine({price:pos.liq_price,color:"#f0b90b",lineWidth:1,lineStyle:2,title:"LIQ"}));
-  if(pos.tp_price>0)PRICE_LINES.push(CS.createPriceLine({price:pos.tp_price,color:"#0ecb81",lineWidth:1,lineStyle:2,title:"TP"}));
-  if(pos.sl_price>0)PRICE_LINES.push(CS.createPriceLine({price:pos.sl_price,color:"#f6465d",lineWidth:1,lineStyle:2,title:"SL"}));
+  const ps=(STATE.account.positions||[]).filter(p=>p.symbol===ACTIVE_SYM);
+  ps.forEach(pos=>{
+    const tag=pos.algo_id==="MANUAL"?"":`[${pos.algo_id.slice(-4)}] `;
+    PRICE_LINES.push(CS.createPriceLine({price:pos.avg_entry_price,color:"#38bdf8",lineWidth:1.5,title:`${tag}${pos.side} ENTRY`}));
+    if(pos.liq_price>0)PRICE_LINES.push(CS.createPriceLine({price:pos.liq_price,color:"#f0b90b",lineWidth:1,lineStyle:2,title:`${tag}LIQ`}));
+    if(pos.tp_price>0)PRICE_LINES.push(CS.createPriceLine({price:pos.tp_price,color:"#0ecb81",lineWidth:1,lineStyle:2,title:`${tag}TP`}));
+    if(pos.sl_price>0)PRICE_LINES.push(CS.createPriceLine({price:pos.sl_price,color:"#f6465d",lineWidth:1,lineStyle:2,title:`${tag}SL`}));
+  });
 }
 
-function setTf(tf, btn){
-  ACTIVE_TF=tf;
-  document.querySelectorAll(".tf-btn").forEach(b=>b.classList.remove("act"));
-  if(btn)btn.classList.add("act");
-  loadKlines();
-}
-
+function setTf(tf, btn){ACTIVE_TF=tf;document.querySelectorAll(".tf-btn").forEach(b=>b.classList.remove("act"));if(btn)btn.classList.add("act");loadKlines();}
 function selectSymbol(sym){
   ACTIVE_SYM=sym;
   $("oUnit").textContent=sym.replace("USDT","");
   if(WS && WS.readyState===1){try{WS.send(JSON.stringify({symbol:sym}));}catch(_){}}
-  loadFullState();
-  loadKlines();
+  loadFullState();loadKlines();
 }
-
-function setWlMode(m){
-  WL_MODE=m;
-  $("wlAllBtn").classList.toggle("act",m==="ALL");
-  $("wlFavBtn").classList.toggle("act",m==="FAV");
-  renderWatchlist();
-}
-
+function setWlMode(m){WL_MODE=m;$("wlAllBtn").classList.toggle("act",m==="ALL");$("wlFavBtn").classList.toggle("act",m==="FAV");renderWatchlist();}
 async function toggleFav(sym, ev){
   ev.stopPropagation();
   const s=new Set(FAVORITES);
@@ -633,23 +682,12 @@ function renderMarket(m){
   let askCum=0;
   const askCumArr=asks.slice().reverse().map(a=>{askCum+=a[1];return askCum;}).reverse();
   $("obAsks").innerHTML=asks.map((a,i)=>`<tr class="ob-row" onclick="fillLimitPrice(${a[0]})"><td class="neg">${fmt(a[0],d)}</td><td>${fmt(a[1],3)}</td><td class="mut">${fmt(askCumArr[i],2)}</td></tr>`).join("");
-
   let bidCum=0;
   $("obBids").innerHTML=(m.bids||[]).slice(0,8).map(b=>{bidCum+=b[1];return `<tr class="ob-row" onclick="fillLimitPrice(${b[0]})"><td class="pos">${fmt(b[0],d)}</td><td>${fmt(b[1],3)}</td><td class="mut">${fmt(bidCum,2)}</td></tr>`;}).join("");
-
-  $("tradeTape").innerHTML=(m.recent_trades||[]).slice(0,18).map(tr=>`<tr>
-    <td class="${tr.side==='BUY'?'pos':'neg'}">${fmt(tr.price,d)}</td>
-    <td>${fmt(tr.size,3)}</td>
-    <td class="mut">${istTime(tr.ts_ms).slice(6)}</td>
-  </tr>`).join("");
+  $("tradeTape").innerHTML=(m.recent_trades||[]).slice(0,18).map(tr=>`<tr><td class="${tr.side==='BUY'?'pos':'neg'}">${fmt(tr.price,d)}</td><td>${fmt(tr.size,3)}</td><td class="mut">${istTime(tr.ts_ms).slice(6)}</td></tr>`).join("");
 }
 
-function fillLimitPrice(px){
-  if(["LIMIT","STOP_LIMIT"].includes($("oType").value)){
-    $("oPrice").value=px;
-    refreshPreview();
-  }
-}
+function fillLimitPrice(px){if(["LIMIT","STOP_LIMIT"].includes($("oType").value)){$("oPrice").value=px;refreshPreview();}}
 
 function renderAccountStrip(a, h){
   if(!a)return;
@@ -663,68 +701,39 @@ function renderAccountStrip(a, h){
   $("sNetPnl").className=cls(a.net_pnl);
   $("sMmr").textContent=Number(a.margin_ratio_pct||0).toFixed(2)+"%";
   $("sMmr").className=a.margin_ratio_pct>70?"neg":(a.margin_ratio_pct>40?"amb":"pos");
-
   if(h){
     const b=$("wsBadge");
-    if(h.ws_connected && h.fresh_symbols>0){
-      b.className="ws-pill ws-ok";
-      b.textContent=`LIVE BYBIT WS (${h.fresh_symbols}/${h.total_symbols})`;
-    }else if(h.ws_mode==="RECONNECTING"){
-      b.className="ws-pill ws-warn";
-      b.textContent=`RECONNECTING (#${h.reconnect_count})`;
-    }else{
-      b.className="ws-pill ws-bad";
-      b.textContent=h.last_error?`WS OFF: ${h.last_error.slice(0,32)}`:"DISCONNECTED";
-    }
+    if(h.ws_connected && h.fresh_symbols>0){b.className="ws-pill ws-ok";b.textContent=`LIVE BYBIT WS (${h.fresh_symbols}/${h.total_symbols})`;}
+    else if(h.ws_mode==="RECONNECTING"){b.className="ws-pill ws-warn";b.textContent=`RECONNECTING (#${h.reconnect_count})`;}
+    else{b.className="ws-pill ws-bad";b.textContent=h.last_error?`WS OFF: ${h.last_error.slice(0,32)}`:"DISCONNECTED";}
   }
   $("cntPos").textContent=(a.positions||[]).length;
   $("cntOrd").textContent=a.open_orders_count||0;
 }
 
-function setMarginMode(m){
-  MARGIN_MODE=m;
-  $("mmIso").classList.toggle("act",m==="ISOLATED");
-  $("mmCross").classList.toggle("act",m==="CROSS");
-  refreshPreview();
-}
-
+function setMarginMode(m){MARGIN_MODE=m;$("mmIso").classList.toggle("act",m==="ISOLATED");$("mmCross").classList.toggle("act",m==="CROSS");refreshPreview();}
 function onOrderTypeChange(){
   const t=$("oType").value;
   $("priceWrap").style.display=["LIMIT","STOP_LIMIT"].includes(t)?"block":"none";
   $("trigWrap").style.display=["STOP_MARKET","STOP_LIMIT","TAKE_PROFIT","STOP_LOSS"].includes(t)?"grid":"none";
   $("trailWrap").style.display=(t==="TRAILING_STOP")?"block":"none";
-  if(["LIMIT","STOP_LIMIT"].includes(t) && !$("oPrice").value && STATE && STATE.market){
-    $("oPrice").value=STATE.market.ticker.last_price||"";
-  }
+  if(["LIMIT","STOP_LIMIT"].includes(t) && !$("oPrice").value && STATE && STATE.market){$("oPrice").value=STATE.market.ticker.last_price||"";}
   refreshPreview();
 }
-
 function sizeByPct(frac){
   if(!STATE||!STATE.account||!STATE.market)return;
-  const avail=STATE.account.available_balance||0;
-  const px=Number($("oPrice").value)||STATE.market.ticker.last_price||0;
-  const lev=Math.max(1,Number($("oLev").value)||10);
+  const avail=STATE.account.available_balance||0, px=Number($("oPrice").value)||STATE.market.ticker.last_price||0, lev=Math.max(1,Number($("oLev").value)||10);
   if(px<=0||avail<=0)return;
-  const rawQty=(avail*frac*lev*0.97)/px;
-  const step=(STATE.market.spec&&STATE.market.spec.qty_step)||0.001;
+  const rawQty=(avail*frac*lev*0.97)/px, step=(STATE.market.spec&&STATE.market.spec.qty_step)||0.001;
   const dec=String(step).includes(".")?String(step).split(".")[1].length:0;
   $("oQty").value=(Math.floor(rawQty/step)*step).toFixed(dec);
   refreshPreview();
 }
-
 async function refreshPreview(){
-  const qty=Number($("oQty").value||0);
-  if(qty<=0)return;
+  const qty=Number($("oQty").value||0); if(qty<=0)return;
   try{
-    const base={
-      symbol:ACTIVE_SYM,order_type:$("oType").value,qty,
-      price:Number($("oPrice").value||0),leverage:Number($("oLev").value||10),
-      margin_mode:MARGIN_MODE,sl_price:$("oSl").value||null,tp_price:$("oTp").value||null
-    };
-    const [pL,pS]=await Promise.all([
-      api("/api/bybit-paper/order/preview",{method:"POST",body:JSON.stringify({...base,side:"LONG"})}),
-      api("/api/bybit-paper/order/preview",{method:"POST",body:JSON.stringify({...base,side:"SHORT"})})
-    ]);
+    const base={symbol:ACTIVE_SYM,order_type:$("oType").value,qty,price:Number($("oPrice").value||0),leverage:Number($("oLev").value||10),margin_mode:MARGIN_MODE,sl_price:$("oSl").value||null,tp_price:$("oTp").value||null};
+    const [pL,pS]=await Promise.all([api("/api/bybit-paper/order/preview",{method:"POST",body:JSON.stringify({...base,side:"LONG"})}),api("/api/bybit-paper/order/preview",{method:"POST",body:JSON.stringify({...base,side:"SHORT"})})]);
     $("pMargin").textContent=fmtUsd(pL.est_margin);
     $("pFees").textContent=`${fmtUsd(pL.est_entry_fee)} / ${fmtUsd(pL.est_exit_fee)}`;
     $("pLiq").textContent=`${pL.est_liq_price} / ${pS.est_liq_price}`;
@@ -732,77 +741,58 @@ async function refreshPreview(){
     $("pTier").textContent=`Tier ${pL.risk_tier} (${pL.mmr_pct}% MMR • Max ${pL.max_tier_leverage}x)`;
   }catch(_){}
 }
-
 async function submitOrder(side){
   try{
-    const res=await api("/api/bybit-paper/order",{
-      method:"POST",
-      body:JSON.stringify({
-        symbol:ACTIVE_SYM,side,order_type:$("oType").value,
-        qty:Number($("oQty").value||0),
-        price:$("oPrice").value||null,
-        trigger_price:$("oTrig").value||null,
-        trigger_by:$("oTrigBy").value,
-        trail_callback_pct:$("oTrailPct").value||null,
-        leverage:Number($("oLev").value||10),
-        margin_mode:MARGIN_MODE,
-        sl_price:$("oSl").value||null,
-        tp_price:$("oTp").value||null,
-        reduce_only:$("oReduce").checked,
-        post_only:$("oPost").checked
-      })
-    });
+    const res=await api("/api/bybit-paper/order",{method:"POST",body:JSON.stringify({
+      algo_id:"MANUAL",symbol:ACTIVE_SYM,side,order_type:$("oType").value,qty:Number($("oQty").value||0),
+      price:$("oPrice").value||null,trigger_price:$("oTrig").value||null,trigger_by:$("oTrigBy").value,
+      trail_callback_pct:$("oTrailPct").value||null,leverage:Number($("oLev").value||10),margin_mode:MARGIN_MODE,
+      sl_price:$("oSl").value||null,tp_price:$("oTp").value||null,reduce_only:$("oReduce").checked,post_only:$("oPost").checked
+    })});
     const o=res.order;
-    if(o.status==="REJECTED"){
-      showToast(`Order Rejected: ${o.reject_reason}`,false);
-    }else{
-      showToast(`${o.side} ${o.qty} ${o.symbol} (${o.order_type}) → ${o.status}${o.avg_fill_price?` @ ${o.avg_fill_price}`:""}`,true);
-    }
+    if(o.status==="REJECTED")showToast(`Order Rejected: ${o.reject_reason}`,false);
+    else showToast(`${o.side} ${o.qty} ${o.symbol} (${o.order_type}) → ${o.status}${o.avg_fill_price?` @ ${o.avg_fill_price}`:""}`,true);
     loadFullState();
   }catch(e){showToast(e.message,false);}
 }
 
-function switchBotTab(tab, btn){
-  BOT_TAB=tab;
-  document.querySelectorAll(".btab").forEach(b=>b.classList.remove("act"));
-  if(btn)btn.classList.add("act");
-  renderBottomTable();
-}
-
+function switchBotTab(tab, btn){BOT_TAB=tab;document.querySelectorAll(".btab").forEach(b=>b.classList.remove("act"));if(btn)btn.classList.add("act");renderBottomTable();}
 function renderBottomTable(){
   if(!STATE)return;
   const el=$("botContent");
   if(BOT_TAB==="positions"){
     const ps=STATE.account.positions||[];
     el.innerHTML=`<table class="data"><thead><tr>
-      <th>Symbol</th><th>Side / Lev</th><th>Size</th><th>Entry</th><th>Mark</th><th>Est. Liq</th>
+      <th>Symbol / Algo</th><th>Side / Lev</th><th>Size</th><th>Entry</th><th>Mark</th><th>Est. Liq</th>
       <th>Margin</th><th>Unrealized PnL (ROI)</th><th>TP / SL / Trail</th><th>Actions</th>
-    </tr></thead><tbody>`+(ps.length?ps.map(p=>`<tr>
-      <td><strong>${p.symbol}</strong><div class="mut" style="font-size:10px">${p.strategy_key}</div></td>
+    </tr></thead><tbody>`+(ps.length?ps.map(p=>{
+      const aid=p.algo_id||"MANUAL";
+      const trailTag=p.trail_active?"ATR TRAIL":(p.be_done?"BE ACTIVE":(p.trail_callback_pct?p.trail_callback_pct+"%":"-"));
+      return `<tr>
+      <td><strong>${p.symbol}</strong><div><span class="pill ${aid==='MANUAL'?'p-mut':'p-blu'}">${esc(aid)}</span> <span class="mut" style="font-size:10px">${esc(p.strategy_key)}</span></div></td>
       <td><span class="pill ${p.side==='LONG'?'p-grn':'p-red'}">${p.side} ${p.leverage}x</span> <span class="mut">${p.margin_mode}</span></td>
       <td>${p.qty}</td><td>${fmt(p.avg_entry_price,2)}</td><td>${fmt(p.mark_price,2)}</td>
       <td class="amb">${p.liq_price||"-"}</td>
       <td>${fmtUsd(p.margin_mode==='ISOLATED'?p.isolated_margin:p.initial_margin)}</td>
       <td class="${cls(p.unrealized_pnl)}">${fmtUsd(p.unrealized_pnl)} (${p.roi_pct>=0?"+":""}${p.roi_pct}%)</td>
-      <td style="font-size:10.5px">${p.tp_price||"-"} / ${p.sl_price||"-"} / ${p.trail_callback_pct?p.trail_callback_pct+"%":"-"}</td>
+      <td style="font-size:10.5px">${p.tp_price||"-"} / ${p.sl_price||"-"} / ${trailTag}</td>
       <td>
-        <button class="btn btn-sec btn-sm" onclick="openTpSlModal('${p.symbol}',${p.tp_price||'null'},${p.sl_price||'null'},${p.trail_callback_pct||'null'})">TP/SL</button>
-        ${p.margin_mode==='ISOLATED'?`<button class="btn btn-sec btn-sm" onclick="addIsoMargin('${p.symbol}')">+Margin</button>`:""}
-        <button class="btn btn-sec btn-sm" onclick="closePos('${p.symbol}',${p.qty/2})">50%</button>
-        <button class="btn btn-short btn-sm" onclick="closePos('${p.symbol}',0)">Close</button>
+        <button class="btn btn-sec btn-sm" onclick="openTpSlModal('${p.symbol}','${esc(aid)}',${p.tp_price||'null'},${p.sl_price||'null'},${p.trail_callback_pct||'null'})">TP/SL</button>
+        ${p.margin_mode==='ISOLATED'?`<button class="btn btn-sec btn-sm" onclick="addIsoMargin('${p.symbol}','${esc(aid)}')">+Margin</button>`:""}
+        <button class="btn btn-sec btn-sm" onclick="closePos('${p.symbol}','${esc(aid)}',${p.qty/2})">50%</button>
+        <button class="btn btn-short btn-sm" onclick="closePos('${p.symbol}','${esc(aid)}',0)">Close</button>
       </td>
-    </tr>`).join(""):'<tr><td colspan="10" style="text-align:center;padding:16px" class="mut">No open paper positions.</td></tr>')+"</tbody></table>";
+    </tr>`;}).join(""):'<tr><td colspan="10" style="text-align:center;padding:16px" class="mut">No open paper sub-positions.</td></tr>')+"</tbody></table>";
   }else if(BOT_TAB==="open_orders"){
     const os=STATE.open_orders||[];
     el.innerHTML=`<table class="data"><thead><tr>
-      <th>Time (IST)</th><th>Symbol</th><th>Type</th><th>Side</th><th>Price / Trigger</th>
-      <th>Qty (Filled)</th><th>Queue Ahead</th><th>Flags</th><th>Status</th><th>Actions</th>
+      <th>Time (IST)</th><th>Algo</th><th>Symbol</th><th>Type</th><th>Side</th><th>Price / Trigger</th>
+      <th>Qty (Filled)</th><th>Queue</th><th>Status</th><th>Actions</th>
     </tr></thead><tbody>`+(os.length?os.map(o=>`<tr>
-      <td>${istTime(o.created_ts_ms)}</td><td><strong>${o.symbol}</strong></td><td>${o.order_type}</td>
+      <td>${istTime(o.created_ts_ms)}</td><td><span class="pill p-mut">${esc(o.algo_id||"MANUAL")}</span></td><td><strong>${o.symbol}</strong></td><td>${o.order_type}</td>
       <td><span class="pill ${o.side==='BUY'?'p-grn':'p-red'}">${o.side}</span></td>
       <td>${o.price||"-"} / ${o.trigger_price||"-"}</td>
       <td>${o.qty} (${o.filled_qty})</td><td class="mut">${o.queue_ahead}</td>
-      <td class="mut">${o.reduce_only?"RO ":""}${o.post_only?"PO":""}</td>
       <td><span class="pill p-blu">${o.status}</span></td>
       <td>
         <button class="btn btn-sec btn-sm" onclick="openModModal('${o.order_id}',${o.price||'null'},${o.trigger_price||'null'},${o.qty})">Modify</button>
@@ -812,79 +802,70 @@ function renderBottomTable(){
   }else if(BOT_TAB==="order_hist"){
     const os=STATE.order_history||[];
     el.innerHTML=`<table class="data"><thead><tr>
-      <th>Updated (IST)</th><th>Symbol</th><th>Type</th><th>Side</th><th>Qty / Filled</th><th>Avg Fill</th><th>Status</th><th>Note / Reject Reason</th>
+      <th>Updated (IST)</th><th>Algo</th><th>Symbol</th><th>Type</th><th>Side</th><th>Qty / Filled</th><th>Avg Fill</th><th>Status</th><th>Note / Reject</th>
     </tr></thead><tbody>`+os.map(o=>`<tr>
-      <td>${istTime(o.updated_ts_ms)}</td><td><strong>${o.symbol}</strong></td><td>${o.order_type}</td>
+      <td>${istTime(o.updated_ts_ms)}</td><td class="mut">${esc(o.algo_id||"MANUAL")}</td><td><strong>${o.symbol}</strong></td><td>${o.order_type}</td>
       <td class="${o.side==='BUY'?'pos':'neg'}">${o.side}</td><td>${o.qty} / ${o.filled_qty}</td>
       <td>${o.avg_fill_price||"-"}</td>
       <td><span class="pill ${o.status==='FILLED'?'p-grn':(o.status==='REJECTED'?'p-red':'p-mut')}">${o.status}</span></td>
-      <td class="mut">${o.reject_reason||o.note||"-"}</td>
+      <td class="mut">${esc(o.reject_reason||o.note||"-")}</td>
     </tr>`).join("")+"</tbody></table>";
   }else if(BOT_TAB==="executions"){
     const ex=STATE.executions||[];
     el.innerHTML=`<table class="data"><thead><tr>
-      <th>Time (IST)</th><th>Symbol</th><th>Side</th><th>Type / Liq</th><th>Qty</th><th>Exec Price</th>
-      <th>Slippage</th><th>Fee</th><th>Realized PnL</th><th>Strategy</th>
+      <th>Time (IST)</th><th>Algo</th><th>Symbol</th><th>Side</th><th>Type / Liq</th><th>Qty</th><th>Exec Price</th>
+      <th>Slippage</th><th>Fee</th><th>Realized PnL</th>
     </tr></thead><tbody>`+ex.map(e=>`<tr>
-      <td>${istTime(e.ts_ms)}</td><td><strong>${e.symbol}</strong></td>
+      <td>${istTime(e.ts_ms)}</td><td class="mut">${esc(e.algo_id||"MANUAL")}</td><td><strong>${e.symbol}</strong></td>
       <td class="${e.side==='BUY'?'pos':'neg'}">${e.side}</td>
       <td>${e.exec_type} <span class="pill ${e.liquidity==='MAKER'?'p-blu':'p-amb'}">${e.liquidity}</span></td>
       <td>${e.qty}</td><td>${fmt(e.price,2)}</td><td class="mut">${e.slippage_bps} bps</td>
       <td class="neg">-${fmtUsd(e.fee)}</td><td class="${cls(e.realized_pnl)}">${fmtUsd(e.realized_pnl)}</td>
-      <td class="mut">${e.strategy_key}</td>
     </tr>`).join("")+"</tbody></table>";
   }else if(BOT_TAB==="funding"){
     const fh=STATE.funding_history||[];
     el.innerHTML=`<table class="data"><thead><tr>
-      <th>Funding Time (IST)</th><th>Symbol</th><th>Side</th><th>Qty</th><th>Mark Price</th><th>Funding Rate</th><th>Payment (USDT)</th>
+      <th>Funding Time (IST)</th><th>Algo</th><th>Symbol</th><th>Side</th><th>Qty</th><th>Mark Price</th><th>Funding Rate</th><th>Payment (USDT)</th>
     </tr></thead><tbody>`+(fh.length?fh.map(f=>`<tr>
-      <td>${istTime(f.funding_ts_ms)}</td><td><strong>${f.symbol}</strong></td><td>${f.side}</td>
+      <td>${istTime(f.funding_ts_ms)}</td><td class="mut">${esc(f.algo_id||"MANUAL")}</td><td><strong>${f.symbol}</strong></td><td>${f.side}</td>
       <td>${f.qty}</td><td>${fmt(f.mark_price,2)}</td><td>${(f.funding_rate*100).toFixed(4)}%</td>
       <td class="${cls(f.payment_usd)}">${fmtUsd(f.payment_usd)}</td>
-    </tr>`).join(""):'<tr><td colspan="7" style="text-align:center;padding:16px" class="mut">No funding payments yet.</td></tr>')+"</tbody></table>";
+    </tr>`).join(""):'<tr><td colspan="8" style="text-align:center;padding:16px" class="mut">No funding payments yet.</td></tr>')+"</tbody></table>";
   }
 }
 
-async function closePos(sym, qty){
+async function closePos(sym, algo_id, qty){
   try{
-    await api("/api/bybit-paper/position/close",{method:"POST",body:JSON.stringify({symbol:sym,qty:qty||null})});
-    showToast(`Closed ${qty||"100%"} of ${sym} at market`,true);
+    await api("/api/bybit-paper/position/close",{method:"POST",body:JSON.stringify({symbol:sym,algo_id,qty:qty||null})});
+    showToast(`Closed ${qty||"100%"} of ${sym} [${algo_id}]`,true);
     loadFullState();
   }catch(e){showToast(e.message,false);}
 }
-async function cancelOrd(id){
-  try{await api(`/api/bybit-paper/order/${id}/cancel`,{method:"POST"});loadFullState();}catch(e){showToast(e.message,false);}
-}
-async function cancelAllOrders(){
-  try{await api("/api/bybit-paper/orders/cancel-all",{method:"POST",body:"{}"});loadFullState();}catch(e){showToast(e.message,false);}
-}
-async function addIsoMargin(sym){
-  const v=prompt(`Add (+) or Remove (-) Isolated Margin (USDT) for ${sym}:`,"500");
+async function cancelOrd(id){try{await api(`/api/bybit-paper/order/${id}/cancel`,{method:"POST"});loadFullState();}catch(e){showToast(e.message,false);}}
+async function cancelAllOrders(){try{await api("/api/bybit-paper/orders/cancel-all",{method:"POST",body:"{}"});loadFullState();}catch(e){showToast(e.message,false);}}
+async function addIsoMargin(sym, algo_id){
+  const v=prompt(`Add (+) or Remove (-) Isolated Margin (USDT) for ${sym} [${algo_id}]:`,"500");
   if(v===null||v==="")return;
-  try{await api("/api/bybit-paper/position/margin",{method:"POST",body:JSON.stringify({symbol:sym,delta_usdt:Number(v)})});loadFullState();}catch(e){alert(e.message);}
+  try{await api("/api/bybit-paper/position/margin",{method:"POST",body:JSON.stringify({symbol:sym,algo_id,delta_usdt:Number(v)})});loadFullState();}catch(e){alert(e.message);}
 }
 
 function openModal(html){$("modalBox").innerHTML=html;$("modalBg").classList.add("open");}
 function closeModal(){$("modalBg").classList.remove("open");}
 
-function openTpSlModal(sym,tp,sl,tr){
+function openTpSlModal(sym,algo_id,tp,sl,tr){
   openModal(`
-    <h3 style="margin:0 0 10px;color:var(--amb)">Edit TP / SL / Trailing Stop — ${sym}</h3>
+    <h3 style="margin:0 0 10px;color:var(--amb)">Edit TP / SL / Trailing Stop — ${sym} [${esc(algo_id)}]</h3>
     <label class="fl">Take-Profit Price</label><input id="mTp" type="number" step="any" value="${tp||''}">
     <label class="fl">Stop-Loss Price</label><input id="mSl" type="number" step="any" value="${sl||''}">
-    <label class="fl">Trailing Stop Callback % (optional)</label><input id="mTr" type="number" step="0.1" value="${tr||''}">
+    <label class="fl">Manual Trailing Stop Callback % (optional)</label><input id="mTr" type="number" step="0.1" value="${tr||''}">
     <div style="display:flex;gap:8px;margin-top:12px;justify-content:flex-end">
       <button class="btn btn-sec" onclick="closeModal()">Cancel</button>
-      <button class="btn btn-amb" onclick="saveTpSl('${sym}')">Save</button>
+      <button class="btn btn-amb" onclick="saveTpSl('${sym}','${esc(algo_id)}')">Save</button>
     </div>`);
 }
-async function saveTpSl(sym){
-  try{
-    await api("/api/bybit-paper/position/tpsl",{method:"POST",body:JSON.stringify({symbol:sym,tp_price:$("mTp").value||null,sl_price:$("mSl").value||null,trail_callback_pct:$("mTr").value||null})});
-    closeModal();loadFullState();
-  }catch(e){alert(e.message);}
+async function saveTpSl(sym,algo_id){
+  try{await api("/api/bybit-paper/position/tpsl",{method:"POST",body:JSON.stringify({symbol:sym,algo_id,tp_price:$("mTp").value||null,sl_price:$("mSl").value||null,trail_callback_pct:$("mTr").value||null})});closeModal();loadFullState();}catch(e){alert(e.message);}
 }
-
 function openModModal(id,px,trig,qty){
   openModal(`
     <h3 style="margin:0 0 10px;color:var(--blu)">Modify Open Order</h3>
@@ -896,28 +877,334 @@ function openModModal(id,px,trig,qty){
       <button class="btn btn-blu" onclick="saveMod('${id}')">Update Order</button>
     </div>`);
 }
-async function saveMod(id){
+async function saveMod(id){try{await api(`/api/bybit-paper/order/${id}/modify`,{method:"POST",body:JSON.stringify({price:$("moPx").value||null,trigger_price:$("moTr").value||null,qty:$("moQty").value||null})});closeModal();loadFullState();}catch(e){alert(e.message);}}
+
+// ==================== VIEW 2: ALGO CONTROL CENTER ====================
+async function loadAlgoDashboard(){
   try{
-    await api(`/api/bybit-paper/order/${id}/modify`,{method:"POST",body:JSON.stringify({price:$("moPx").value||null,trigger_price:$("moTr").value||null,qty:$("moQty").value||null})});
-    closeModal();loadFullState();
+    const d=await api("/api/bybit-paper/algo/dashboard");
+    ALGO_DASH=d;
+    renderAlgoDashboard(d);
+  }catch(e){console.error(e);}
+}
+
+function renderAlgoDashboard(d){
+  if(!d)return;
+  const k=d.kpis, prs=d.portfolio_risk||{};
+  const stopOn=!!(prs.stop_all_active||prs.portfolio_paused);
+  $("stopAllBanner").style.display=stopOn?"flex":"none";
+  $("stopAllMsg").textContent=prs.stop_all_reason||prs.portfolio_pause_reason||"";
+
+  const kv=(l,v,c="")=>`<div class="kv"><span class="mut">${l}</span><strong class="${c}">${v}</strong></div>`;
+  $("algoKpis").innerHTML=`
+    <div class="kpi"><h5>Algorithms Status</h5>${kv("Total Configured",k.total_algos)}${kv("Running / Paused / Stopped",`<span class="pos">${k.running_algos}</span> / <span class="amb">${k.paused_algos}</span> / <span class="mut">${k.stopped_algos}</span>`)}${kv("Open Sub-Positions",k.open_positions)}${kv("Signals / Executed Trades",`${k.total_signals} / ${k.total_executed_trades}`)}</div>
+    <div class="kpi"><h5>Today &amp; Total PnL</h5>${kv("Today Realized PnL",fmtUsd(k.today_realized_pnl),cls(k.today_realized_pnl))}${kv("Open Unrealized PnL",fmtUsd(k.today_unrealized_pnl),cls(k.today_unrealized_pnl))}${kv("Total Net PnL",fmtUsd(k.total_net_pnl),cls(k.total_net_pnl))}${kv("Current Equity",fmtUsd(k.equity))}</div>
+    <div class="kpi"><h5>Forward-Test Edge</h5>${kv("Overall Win Rate",k.win_rate_pct+"%")}${kv("Profit Factor",k.profit_factor,k.profit_factor>=1.3?"pos":(k.profit_factor<1?"neg":""))}${kv("Max Drawdown",`-${k.max_drawdown_pct}%`,"neg")}${kv("Same-Dir Cap / Max Pos",`${prs.max_same_dir_positions||4} / ${prs.max_total_positions||6}`)}</div>
+    <div class="kpi"><h5>Portfolio Guardrails</h5>${kv("Daily Loss / Max DD Cap",`-${prs.max_daily_loss_pct||5}% / -${prs.max_dd_pct||15}%`)}${kv("Max Coin Margin %",`${prs.max_coin_exposure_pct||30}% eq`)}${kv("Max Portfolio Exposure",`${prs.max_portfolio_exposure_x||5}x eq`)}${kv("Last Backup",d.backup&&d.backup.last_backup_file?d.backup.last_backup_file.slice(12,27):"Not run yet")}</div>`;
+
+  // Populate event filter dropdown
+  const curFlt=$("evAlgoFlt").value;
+  $("evAlgoFlt").innerHTML='<option value="">All Algos</option>'+(d.cards||[]).map(c=>`<option value="${c.algo_id}">${esc(c.name)}</option>`).join("");
+  $("evAlgoFlt").value=curFlt;
+
+  // Render Strategy Cards
+  const cards=d.cards||[];
+  $("algoCardsWrap").innerHTML=cards.length?cards.map(c=>{
+    const m=c.metrics||{};
+    const stCls=c.status==="RUNNING"?"p-grn":(c.status==="PAUSED"?"p-amb":"p-mut");
+    const cCls=c.status==="RUNNING"?"run":(c.status==="PAUSED"?"pau":"");
+    const tfLbl=c.tf_min>=60?`${c.tf_min/60}H`:`${c.tf_min}m`;
+    return `<div class="acard ${cCls}">
+      <div class="acard-hdr">
+        <div>
+          <strong style="font-size:13px">${esc(c.name)}</strong>
+          <div class="mut" style="font-size:10.5px">${esc(c.strategy_key)} • ${tfLbl} • ${c.entry_mode} • ${c.order_mode} • ${c.risk_pct}% risk • ${c.leverage}x</div>
+        </div>
+        <span class="pill ${stCls}">${c.status}</span>
+      </div>
+      ${c.pause_reason?`<div style="font-size:10.5px;color:#fca5a5;background:rgba(246,70,93,.12);padding:4px 7px;border-radius:4px">${esc(c.pause_reason)}</div>`:""}
+      <div style="font-size:10.5px" class="mut">Coins: <strong style="color:var(--txt)">${(c.symbols||[]).join(", ")}</strong> | Exits: ${c.use_be_trail?"BE+Trail":"Static"}${c.partial_tp_enabled?` + ${Math.round(c.partial_tp_pct*100)}%@${c.partial_tp_r}R`:""}${c.exit_on_opposite?" + OppExit":""}</div>
+      <div class="acard-metrics">
+        <div><small>Open Pos</small><strong>${(c.open_positions||[]).length} / ${c.max_open_positions}</strong></div>
+        <div><small>Trades / WR</small><strong>${m.total_trades||0} / ${m.win_rate_pct||0}%</strong></div>
+        <div><small>Net PnL</small><strong class="${cls(m.net_pnl)}">${fmtUsd(m.net_pnl)}</strong></div>
+        <div><small>Profit Factor</small><strong>${m.profit_factor||0}</strong></div>
+        <div><small>Max DD</small><strong class="neg">-${m.max_drawdown_pct||0}%</strong></div>
+        <div><small>Consec Loss</small><strong class="${c.consec_losses>=2?'neg':''}">${c.consec_losses||0} / ${c.max_consec_losses}</strong></div>
+      </div>
+      <div style="font-size:10.5px" class="mut">
+        <div>Last Signal: <span style="color:var(--txt)">${esc(c.last_signal_text||"None yet")}</span> ${c.last_signal_ts_ms?`(${istTime(c.last_signal_ts_ms)})`:""}</div>
+        <div>Last Exec: <span style="color:var(--txt)">${esc(c.last_exec_text||"None yet")}</span> ${c.last_exec_ts_ms?`(${istTime(c.last_exec_ts_ms)})`:""}</div>
+      </div>
+      <div class="acard-btns">
+        ${c.status==="RUNNING"
+          ?`<button class="btn btn-amb btn-sm" onclick="algoAction('${c.algo_id}','pause')">Pause</button>`
+          :`<button class="btn btn-long btn-sm" onclick="algoAction('${c.algo_id}','start')">${c.status==="PAUSED"?"Resume":"Start"}</button>`}
+        <button class="btn btn-sec btn-sm" onclick="algoAction('${c.algo_id}','stop')">Stop</button>
+        <button class="btn btn-sec btn-sm" onclick="openAlgoEditor('${c.algo_id}')">Edit</button>
+        <button class="btn btn-blu btn-sm" onclick="openAlgoPerfModal('${c.algo_id}')">Analytics</button>
+        <button class="btn btn-sec btn-sm" onclick="openAlgoLogsModal('${c.algo_id}','${esc(c.name)}')">Logs</button>
+        <button class="btn btn-short btn-sm" onclick="deleteAlgo('${c.algo_id}')">Del</button>
+      </div>
+    </div>`;
+  }).join(""):'<div class="panel" style="grid-column:1/-1;text-align:center;padding:24px"><span class="mut">No automated algorithms configured yet. Click <strong>+ New Algorithm</strong> above or click <strong>Deploy Live</strong> on any winning setup in <strong>6. Order Flow Backtest</strong>.</span></div>';
+
+  // Backtest vs Forward-Test Table
+  const btf=d.bt_vs_fwd||[];
+  $("btVsFwdBody").innerHTML=btf.length?btf.map(r=>{
+    const dFmt=(v,suf="")=>v===null?"-":`<span class="${cls(v)}">${v>=0?"+":""}${v}${suf}</span>`;
+    return `<tr>
+      <td><strong>${esc(r.name)}</strong><div class="mut" style="font-size:10px">${esc(r.strategy_key)}</div></td>
+      <td><span class="pill ${r.status==='RUNNING'?'p-grn':'p-mut'}">${r.status}</span></td>
+      <td>${r.bt_trades||"-"} → <strong>${r.fwd_trades}</strong></td>
+      <td>${r.bt_win_rate!==null?r.bt_win_rate+"%":"-"} → <strong>${r.fwd_win_rate}%</strong> (${dFmt(r.delta_win_rate,"%")})</td>
+      <td>${r.bt_expectancy!==null?fmtUsd(r.bt_expectancy):"-"} → <strong>${fmtUsd(r.fwd_expectancy)}</strong> (${r.delta_expectancy!==null?`<span class="${cls(r.delta_expectancy)}">${r.delta_expectancy>=0?"+":""}${fmtUsd(r.delta_expectancy)}</span>`:"-"})</td>
+      <td>${r.bt_cost_per_trade!==null?fmtUsd(r.bt_cost_per_trade):"-"} → <strong>${fmtUsd(r.fwd_cost_per_trade)}</strong></td>
+      <td class="neg">${r.bt_max_dd_pct!==null?"-"+r.bt_max_dd_pct+"%":"-"} → -${r.fwd_max_dd_pct}%</td>
+      <td>${r.bt_avg_hold_min!==null?r.bt_avg_hold_min+"m":"-"} → ${r.fwd_avg_hold_min}m</td>
+      <td class="${cls(r.fwd_net_pnl)}">${fmtUsd(r.fwd_net_pnl)}</td>
+      <td><span class="pill p-${r.verdict_color}">${r.verdict}</span></td>
+    </tr>`;
+  }).join(""):'<tr><td colspan="10" style="text-align:center;padding:14px" class="mut">Promote a backtest setup or create an algorithm to compare Backtest vs. Live Forward-Test variance.</td></tr>';
+
+  renderAlgoEvents();
+
+  // Market Scanner Telemetry
+  const sc=d.scanner||{};
+  $("scanMeta").textContent=`${sc.monitored_count||0} coins • ${sc.active_aggregators||0} shared footprint feeds`;
+  $("scannerBody").innerHTML=(sc.symbols||[]).map(s=>`<tr>
+    <td><strong>${s.symbol}</strong></td>
+    <td><span class="pill ${s.fresh?'p-grn':'p-red'}">${s.fresh?"FRESH":"STALE"}</span></td>
+    <td>${s.last_price?fmt(s.last_price,s.last_price<1?5:2):"-"}</td>
+    <td class="${cls(s.change_24h_pct)}">${s.change_24h_pct>=0?"+":""}${s.change_24h_pct}%</td>
+    <td class="${s.spread_pct>0.05?'neg':'pos'}">${s.spread_pct.toFixed(4)}%</td>
+    <td>$${s.turnover_24h_m}M</td>
+    <td class="${s.funding_rate_pct>0?'amb':'pos'}">${s.funding_rate_pct.toFixed(4)}%</td>
+    <td class="mut">${(s.warmed_tfs||[]).join(" ")||"-"}</td>
+  </tr>`).join("");
+}
+
+function renderAlgoEvents(){
+  if(!ALGO_DASH)return;
+  const af=$("evAlgoFlt").value, tf=$("evTypeFlt").value;
+  const evs=(ALGO_DASH.events||[]).filter(e=>(!af||e.algo_id===af)&&(!tf||e.event_type===tf));
+  $("algoEventsBody").innerHTML=evs.length?evs.slice(0,80).map(e=>{
+    const sc=e.severity==="OK"?"p-grn":(e.severity==="ERROR"?"p-red":(e.severity==="WARN"?"p-amb":"p-blu"));
+    return `<tr>
+      <td>${istTime(e.ts_ms)}</td>
+      <td><span class="pill ${sc}">${e.event_type}</span></td>
+      <td class="mut">${esc(e.algo_name||e.algo_id||"SYSTEM")}</td>
+      <td><strong>${e.symbol||"-"}</strong></td>
+      <td style="text-align:left;white-space:normal;min-width:190px">${esc(e.detail)}</td>
+    </tr>`;
+  }).join(""):'<tr><td colspan="5" style="text-align:center;padding:16px" class="mut">No activity events yet. Start an algorithm to stream live signals and executions.</td></tr>';
+}
+
+async function algoAction(id, act){
+  try{
+    const r=await api(`/api/bybit-paper/algo/${id}/${act}`,{method:"POST",body:"{}"});
+    if(r.dashboard){ALGO_DASH=r.dashboard;renderAlgoDashboard(ALGO_DASH);}
+    loadFullState();
+  }catch(e){alert(e.message);}
+}
+async function deleteAlgo(id){
+  if(!confirm("Delete this algorithm configuration? (Closed trade history in journal & ledger is kept permanently.)"))return;
+  try{const r=await api(`/api/bybit-paper/algo/${id}`,{method:"DELETE"});ALGO_DASH=r.dashboard;renderAlgoDashboard(ALGO_DASH);}catch(e){alert(e.message);}
+}
+async function triggerStopAll(){
+  if(!confirm("Activate EMERGENCY STOP ALL (Safe Freeze)?\n\n• Immediately blocks all new algo entries\n• Pauses all running algos\n• Cancels pending entry orders\n• Keeps existing open positions protected by their active SL/TP/Trail"))return;
+  try{const r=await api("/api/bybit-paper/algo/stop-all",{method:"POST",body:"{}"});ALGO_DASH=r.dashboard;renderAlgoDashboard(ALGO_DASH);loadFullState();}catch(e){alert(e.message);}
+}
+async function clearStopAll(){
+  try{const r=await api("/api/bybit-paper/algo/clear-stop-all",{method:"POST",body:"{}"});ALGO_DASH=r.dashboard;renderAlgoDashboard(ALGO_DASH);}catch(e){alert(e.message);}
+}
+async function triggerFlattenAll(){
+  if(!confirm("FLATTEN ALL OPEN POSITIONS?\n\nThis will submit market close orders for EVERY open manual and algo position immediately."))return;
+  try{const r=await api("/api/bybit-paper/algo/flatten-all",{method:"POST",body:"{}"});ALGO_DASH=r.dashboard;renderAlgoDashboard(ALGO_DASH);loadFullState();alert(`Flattened ${r.closed.length} position(s).`);}catch(e){alert(e.message);}
+}
+
+function openAlgoEditor(algoId){
+  const cur=algoId && ALGO_DASH ? (ALGO_DASH.cards||[]).find(c=>c.algo_id===algoId) : null;
+  const strats=(ALGO_DASH && ALGO_DASH.available_strategies)||[];
+  const presets=(ALGO_DASH && ALGO_DASH.presets)||[];
+  const selSyms=new Set(cur?cur.symbols:["BTCUSDT","ETHUSDT","SOLUSDT"]);
+  openModal(`
+    <h3 style="margin:0 0 8px;color:var(--amb)">${cur?"Edit Algorithm Configuration":"Create New Automated Algorithm"}</h3>
+    ${presets.length?`<div style="display:flex;gap:6px;margin-bottom:8px;align-items:end">
+      <div style="flex:1"><label class="fl">Load Saved Preset</label><select id="edPreset"><option value="">-- Choose Preset --</option>${presets.map((p,i)=>`<option value="${i}">${esc(p.name)} (${p.strategy_key})</option>`).join("")}</select></div>
+      <button class="btn btn-sec btn-sm" onclick="applyEditorPreset()">Load</button>
+    </div>`:""}
+    <div class="grid2" style="margin-bottom:6px">
+      <div><label class="fl">Algorithm Name</label><input id="edName" value="${esc(cur?cur.name:"MTF Ignition Live")}"></div>
+      <div><label class="fl">Order-Flow Strategy (Shared Backtest Engine)</label><select id="edStrat">${strats.map(s=>`<option value="${s.key}" ${cur&&cur.strategy_key===s.key?"selected":""}>${esc(s.name)}</option>`).join("")}</select></div>
+    </div>
+    <label class="fl">Monitored Bybit USDT Perpetuals (Top 10 Liquid)</label>
+    <div class="sym-grid">${TOP10.map(s=>`<label class="sym-chk"><input type="checkbox" class="edSym" value="${s}" ${selSyms.has(s)?"checked":""}>${s.replace("USDT","")}</label>`).join("")}</div>
+
+    <div class="grid4" style="margin:6px 0">
+      <div><label class="fl">Timeframe</label><select id="edTf">${[1,5,15,30,60,120,240].map(t=>`<option value="${t}" ${(cur?cur.tf_min:15)===t?"selected":""}>${t>=60?(t/60)+"H":t+"m"}</option>`).join("")}</select></div>
+      <div><label class="fl">Entry Trigger</label><select id="edEntry"><option value="CANDLE_CLOSE" ${!cur||cur.entry_mode==="CANDLE_CLOSE"?"selected":""}>Candle Close</option><option value="INTRABAR" ${cur&&cur.entry_mode==="INTRABAR"?"selected":""}>Intrabar</option></select></div>
+      <div><label class="fl">Order Type</label><select id="edOrder"><option value="MARKET" ${!cur||cur.order_mode==="MARKET"?"selected":""}>Market (L2)</option><option value="LIMIT" ${cur&&cur.order_mode==="LIMIT"?"selected":""}>Limit (Queue)</option></select></div>
+      <div><label class="fl">Direction</label><select id="edDir"><option value="BOTH" ${!cur||cur.direction==="BOTH"?"selected":""}>Both</option><option value="LONG" ${cur&&cur.direction==="LONG"?"selected":""}>Long Only</option><option value="SHORT" ${cur&&cur.direction==="SHORT"?"selected":""}>Short Only</option></select></div>
+    </div>
+
+    <div class="grid4" style="margin:6px 0">
+      <div><label class="fl">SL Mult (ATR)</label><input id="edSl" type="number" step="0.05" value="${cur?cur.sl_mult:1.0}"></div>
+      <div><label class="fl">TP Mult (ATR)</label><input id="edTp" type="number" step="0.05" value="${cur?cur.tp_mult:1.8}"></div>
+      <div><label class="fl">Vol Spike Mult</label><input id="edVol" type="number" step="0.05" value="${cur?cur.vol_mult:1.6}"></div>
+      <div><label class="fl">Cooldown / Hold</label><div style="display:flex;gap:4px"><input id="edCd" type="number" value="${cur?cur.cooldown:4}" title="Cooldown Bars"><input id="edHold" type="number" value="${cur?cur.hold_bars:32}" title="Max Hold Bars"></div></div>
+    </div>
+
+    <div class="grid4" style="margin:6px 0">
+      <div><label class="fl">Risk / Trade %</label><input id="edRisk" type="number" step="0.1" value="${cur?cur.risk_pct:1.0}"></div>
+      <div><label class="fl">Leverage (x)</label><input id="edLev" type="number" step="1" value="${cur?cur.leverage:3}"></div>
+      <div><label class="fl">Margin Mode</label><select id="edMm"><option value="ISOLATED" ${!cur||cur.margin_mode==="ISOLATED"?"selected":""}>Isolated</option><option value="CROSS" ${cur&&cur.margin_mode==="CROSS"?"selected":""}>Cross</option></select></div>
+      <div><label class="fl">Max Open Pos</label><input id="edMaxPos" type="number" value="${cur?cur.max_open_positions:3}"></div>
+    </div>
+
+    <div class="grid4" style="margin:6px 0">
+      <div><label class="fl">Daily Loss Cap %</label><input id="edDloss" type="number" step="0.5" value="${cur?cur.max_daily_loss_pct:3.0}"></div>
+      <div><label class="fl">Max Consec Loss</label><input id="edConsec" type="number" value="${cur?cur.max_consec_losses:4}"></div>
+      <div><label class="fl">Strategy DD Cap %</label><input id="edDd" type="number" step="0.5" value="${cur?cur.max_dd_pct:10.0}"></div>
+      <div><label class="fl">Limit Timeout (s)</label><input id="edLimTo" type="number" value="${cur?cur.limit_timeout_sec:90}"></div>
+    </div>
+
+    <div class="grid3" style="margin:6px 0">
+      <div><label class="fl">Max Live Spread %</label><input id="edSpread" type="number" step="0.01" value="${cur?cur.max_spread_pct:0.05}"></div>
+      <div><label class="fl">Max Signal Drift %</label><input id="edDrift" type="number" step="0.05" value="${cur?cur.max_drift_pct:0.30}"></div>
+      <div><label class="fl">Max L2 Slippage (bps)</label><input id="edSlip" type="number" step="1" value="${cur?cur.max_slippage_bps:15}"></div>
+    </div>
+
+    <div style="display:flex;gap:14px;flex-wrap:wrap;margin:8px 0;font-size:11px">
+      <label style="display:flex;align-items:center;gap:4px"><input id="edBeTr" type="checkbox" style="width:auto" ${!cur||cur.use_be_trail?"checked":""}> +1.2R BE &amp; +1.8R ATR Trail</label>
+      <label style="display:flex;align-items:center;gap:4px"><input id="edPtp" type="checkbox" style="width:auto" ${cur&&cur.partial_tp_enabled?"checked":""}> Partial TP (<input id="edPtpPct" type="number" step="0.1" value="${cur?cur.partial_tp_pct:0.5}" style="width:48px;padding:2px"> @ <input id="edPtpR" type="number" step="0.1" value="${cur?cur.partial_tp_r:1.5}" style="width:48px;padding:2px">R)</label>
+      <label style="display:flex;align-items:center;gap:4px"><input id="edOpp" type="checkbox" style="width:auto" ${cur&&cur.exit_on_opposite?"checked":""}> Exit on Opposite Signal</label>
+    </div>
+
+    <div style="display:flex;gap:10px;align-items:center;margin:6px 0;font-size:11px">
+      <label style="display:flex;align-items:center;gap:4px"><input id="edSched" type="checkbox" style="width:auto" ${cur&&cur.schedule_enabled?"checked":""}> Restrict IST Hours:</label>
+      <input id="edHrS" type="number" min="0" max="23" value="${cur?cur.ist_start_hour:8}" style="width:60px"> to
+      <input id="edHrE" type="number" min="0" max="23" value="${cur?cur.ist_end_hour:23}" style="width:60px"> IST
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:12px;flex-wrap:wrap">
+      <button class="btn btn-sec btn-sm" onclick="saveEditorAsPreset()">Save as Preset</button>
+      <div style="display:flex;gap:8px">
+        <button class="btn btn-sec" onclick="closeModal()">Cancel</button>
+        <button class="btn btn-amb" onclick="saveAlgoEditor('${cur?cur.algo_id:""}','${cur?cur.status:"PAUSED"}')">Save Algorithm</button>
+      </div>
+    </div>`);
+}
+
+function collectEditorPayload(algoId, status){
+  const syms=Array.from(document.querySelectorAll(".edSym:checked")).map(x=>x.value);
+  return {
+    algo_id:algoId||undefined, status,
+    name:$("edName").value, strategy_key:$("edStrat").value, symbols:syms,
+    tf_min:+$("edTf").value, entry_mode:$("edEntry").value, order_mode:$("edOrder").value,
+    direction:$("edDir").value, sl_mult:+$("edSl").value, tp_mult:+$("edTp").value,
+    vol_mult:+$("edVol").value, cooldown:+$("edCd").value, hold_bars:+$("edHold").value,
+    risk_pct:+$("edRisk").value, leverage:+$("edLev").value, margin_mode:$("edMm").value,
+    max_open_positions:+$("edMaxPos").value, max_daily_loss_pct:+$("edDloss").value,
+    max_consec_losses:+$("edConsec").value, max_dd_pct:+$("edDd").value,
+    limit_timeout_sec:+$("edLimTo").value, max_spread_pct:+$("edSpread").value,
+    max_drift_pct:+$("edDrift").value, max_slippage_bps:+$("edSlip").value,
+    use_be_trail:$("edBeTr").checked, partial_tp_enabled:$("edPtp").checked,
+    partial_tp_pct:+$("edPtpPct").value, partial_tp_r:+$("edPtpR").value,
+    exit_on_opposite:$("edOpp").checked, schedule_enabled:$("edSched").checked,
+    ist_start_hour:+$("edHrS").value, ist_end_hour:+$("edHrE").value
+  };
+}
+function applyEditorPreset(){
+  const idx=$("edPreset").value; if(idx===""||!ALGO_DASH)return;
+  const p=ALGO_DASH.presets[Number(idx)]; if(!p||!p.config)return;
+  const c=p.config;
+  if(c.strategy_key)$("edStrat").value=c.strategy_key;
+  if(c.tf_min)$("edTf").value=c.tf_min;
+  if(c.sl_mult)$("edSl").value=c.sl_mult;
+  if(c.tp_mult)$("edTp").value=c.tp_mult;
+  if(c.vol_mult)$("edVol").value=c.vol_mult;
+  if(c.risk_pct)$("edRisk").value=c.risk_pct;
+  if(c.leverage)$("edLev").value=c.leverage;
+  if(c.direction)$("edDir").value=c.direction;
+}
+async function saveEditorAsPreset(){
+  const nm=prompt("Enter Preset Name:","My OrderFlow Preset");
+  if(!nm)return;
+  const cfg=collectEditorPayload("","PAUSED");
+  try{await api("/api/bybit-paper/algo/presets",{method:"POST",body:JSON.stringify({name:nm,strategy_key:cfg.strategy_key,config:cfg})});alert("Preset saved!");loadAlgoDashboard();}catch(e){alert(e.message);}
+}
+async function saveAlgoEditor(algoId, status){
+  try{
+    const r=await api("/api/bybit-paper/algo/create",{method:"POST",body:JSON.stringify(collectEditorPayload(algoId,status))});
+    closeModal();ALGO_DASH=r.dashboard;renderAlgoDashboard(ALGO_DASH);
   }catch(e){alert(e.message);}
 }
 
-// --- VIEW 2: Performance Dashboard ---
-function mkPChart(id,cfg){
-  if(typeof Chart==="undefined")return;
-  if(PCHARTS[id]){try{PCHARTS[id].destroy();}catch(_){}}
-  PCHARTS[id]=new Chart($(id),cfg);
+function openPortfolioRiskModal(){
+  const p=(ALGO_DASH&&ALGO_DASH.portfolio_risk)||{};
+  openModal(`
+    <h3 style="margin:0 0 10px;color:var(--amb)">Portfolio-Wide Risk &amp; Correlation Caps</h3>
+    <div class="grid2">
+      <div><label class="fl">Max Total Open Positions</label><input id="prMaxPos" type="number" value="${p.max_total_positions||6}"></div>
+      <div><label class="fl">Max Same-Direction Positions (Correlation)</label><input id="prSameDir" type="number" value="${p.max_same_dir_positions||4}"></div>
+      <div><label class="fl">Max Coin Margin (% of Equity)</label><input id="prCoin" type="number" step="1" value="${p.max_coin_exposure_pct||30}"></div>
+      <div><label class="fl">Max Portfolio Exposure (x Equity)</label><input id="prExpX" type="number" step="0.5" value="${p.max_portfolio_exposure_x||5}"></div>
+      <div><label class="fl">Portfolio Daily Loss Breaker (%)</label><input id="prDl" type="number" step="0.5" value="${p.max_daily_loss_pct||5}"></div>
+      <div><label class="fl">Portfolio Max Drawdown Breaker (%)</label><input id="prDd" type="number" step="0.5" value="${p.max_dd_pct||15}"></div>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px">
+      <button class="btn btn-sec" onclick="closeModal()">Cancel</button>
+      <button class="btn btn-amb" onclick="savePortfolioRisk()">Save Caps</button>
+    </div>`);
 }
+async function savePortfolioRisk(){
+  try{
+    await api("/api/bybit-paper/algo/portfolio-risk",{method:"POST",body:JSON.stringify({
+      max_total_positions:+$("prMaxPos").value,max_same_dir_positions:+$("prSameDir").value,
+      max_coin_exposure_pct:+$("prCoin").value,max_portfolio_exposure_x:+$("prExpX").value,
+      max_daily_loss_pct:+$("prDl").value,max_dd_pct:+$("prDd").value
+    })});
+    closeModal();loadAlgoDashboard();
+  }catch(e){alert(e.message);}
+}
+
+async function openAlgoPerfModal(algoId){
+  try{
+    const d=await api(`/api/bybit-paper/algo/${algoId}/performance`), s=d.summary;
+    const kv=(l,v,c="")=>`<div class="prev-kv"><span class="mut">${l}</span><strong class="${c}">${v}</strong></div>`;
+    openModal(`
+      <h3 style="margin:0 0 8px;color:var(--blu)">Detailed Forward-Test Analytics — ${esc(d.algo?d.algo.name:algoId)}</h3>
+      <div class="grid2">
+        <div class="prev-box">${kv("Net PnL",fmtUsd(s.net_pnl),cls(s.net_pnl))}${kv("Gross Profit / Loss",`${fmtUsd(s.gross_profit)} / ${fmtUsd(-s.gross_loss)}`)}${kv("Fees / Net Funding",`${fmtUsd(-s.total_fees)} / ${fmtUsd(s.net_funding)}`)}${kv("Trades (Win / Loss)",`${s.total_trades} (${s.winning_trades} / ${s.losing_trades})`)}${kv("Win Rate / Avg R:R",`${s.win_rate_pct}% / ${s.avg_rr}:1`)}</div>
+        <div class="prev-box">${kv("Profit Factor / Expectancy",`${s.profit_factor} / ${fmtUsd(s.expectancy)}`)}${kv("Sharpe / Sortino / Calmar",`${s.sharpe_ratio} / ${s.sortino_ratio} / ${s.calmar_ratio}`)}${kv("Max DD / Recovery Factor",`-${s.max_drawdown_pct}% / ${s.recovery_factor}`)}${kv("CAGR (needs >=3d)",s.cagr_pct!==null?s.cagr_pct+"%":"Warming up")}${kv("Max W/L Streak & Avg Hold",`${s.max_consec_wins}W / ${s.max_consec_losses}L • ${s.avg_hold_min}m`)}</div>
+      </div>
+      <div style="overflow-x:auto;max-height:220px"><table class="data"><thead><tr><th>Symbol</th><th>Trades</th><th>Win %</th><th>PF</th><th>Fees</th><th>Net PnL</th></tr></thead><tbody>${(d.by_instrument||[]).map(r=>`<tr><td><strong>${r.symbol}</strong></td><td>${r.trades}</td><td>${r.win_rate}%</td><td>${r.profit_factor}</td><td class="neg">-${fmtUsd(r.fees)}</td><td class="${cls(r.net_pnl)}">${fmtUsd(r.net_pnl)}</td></tr>`).join("")||'<tr><td colspan="6" style="text-align:center" class="mut">No closed trades yet.</td></tr>'}</tbody></table></div>
+      <div style="text-align:right;margin-top:10px"><button class="btn btn-sec" onclick="closeModal()">Close</button></div>`);
+  }catch(e){alert(e.message);}
+}
+
+async function openAlgoLogsModal(algoId, name){
+  try{
+    const r=await api(`/api/bybit-paper/algo/${algoId}/events?limit=120`);
+    openModal(`
+      <h3 style="margin:0 0 8px;color:var(--amb)">Execution Logs — ${esc(name)}</h3>
+      <div style="overflow-y:auto;max-height:380px"><table class="data"><thead><tr><th>Time (IST)</th><th>Event</th><th>Symbol</th><th>Detail</th></tr></thead><tbody>${(r.events||[]).map(e=>`<tr><td>${istTime(e.ts_ms)}</td><td><span class="pill p-blu">${e.event_type}</span></td><td>${e.symbol||"-"}</td><td style="text-align:left;white-space:normal">${esc(e.detail)}</td></tr>`).join("")||'<tr><td colspan="4" style="text-align:center" class="mut">No events logged yet.</td></tr>'}</tbody></table></div>
+      <div style="text-align:right;margin-top:10px"><button class="btn btn-sec" onclick="closeModal()">Close</button></div>`);
+  }catch(e){alert(e.message);}
+}
+
+// ==================== VIEW 3: PERFORMANCE DASHBOARD ====================
+function mkPChart(id,cfg){if(typeof Chart==="undefined")return;if(PCHARTS[id]){try{PCHARTS[id].destroy();}catch(_){}}PCHARTS[id]=new Chart($(id),cfg);}
 async function loadPerformance(){
   try{
     const p=await api("/api/bybit-paper/performance"), s=p.summary;
     const kv=(l,v,c="")=>`<div class="kv"><span class="mut">${l}</span><strong class="${c}">${v}</strong></div>`;
     $("perfKpis").innerHTML=`
-      <div class="kpi"><h5>PnL &amp; Costs</h5>${kv("Net PnL (After Fees+Fund)",fmtUsd(s.net_pnl),cls(s.net_pnl))}${kv("Total PnL (Gross)",fmtUsd(s.total_pnl),cls(s.total_pnl))}${kv("Realized / Unrealized",`${fmtUsd(s.realized_pnl)} / ${fmtUsd(s.unrealized_pnl)}`)}${kv("Total Fees / Net Funding",`${fmtUsd(-s.total_fees)} / ${fmtUsd(s.net_funding)}`)}</div>
-      <div class="kpi"><h5>Trade Quality</h5>${kv("Total / Win / Loss",`${s.total_trades} / ${s.winning_trades} / ${s.losing_trades}`)}${kv("Win Rate",s.win_rate_pct+"%")}${kv("Avg Win / Avg Loss",`${fmtUsd(s.avg_win)} / ${fmtUsd(-s.avg_loss)}`)}${kv("Avg Risk : Reward",s.avg_rr+" : 1")}</div>
-      <div class="kpi"><h5>Risk &amp; Ratios</h5>${kv("Profit Factor",s.profit_factor,s.profit_factor>=1.3?"pos":(s.profit_factor<1?"neg":""))}${kv("Expectancy / Trade",fmtUsd(s.expectancy),cls(s.expectancy))}${kv("Max Drawdown",`-${s.max_drawdown_pct}% (${fmtUsd(-s.max_drawdown_usd)})`,"neg")}${kv("Sharpe / Sortino",`${s.sharpe_ratio} / ${s.sortino_ratio}`)}</div>
-      <div class="kpi"><h5>Period PnL (IST)</h5>${kv("Daily PnL (Today)",fmtUsd(s.daily_pnl),cls(s.daily_pnl))}${kv("Weekly PnL (7d)",fmtUsd(s.weekly_pnl),cls(s.weekly_pnl))}${kv("Monthly PnL (30d)",fmtUsd(s.monthly_pnl),cls(s.monthly_pnl))}</div>`;
+      <div class="kpi"><h5>PnL &amp; Execution Costs</h5>${kv("Net PnL (After Fees+Fund)",fmtUsd(s.net_pnl),cls(s.net_pnl))}${kv("Gross Profit / Loss",`${fmtUsd(s.gross_profit)} / ${fmtUsd(-s.gross_loss)}`)}${kv("Realized / Unrealized",`${fmtUsd(s.realized_pnl)} / ${fmtUsd(s.unrealized_pnl)}`)}${kv("Fees / Net Funding",`${fmtUsd(-s.total_fees)} / ${fmtUsd(s.net_funding)}`)}</div>
+      <div class="kpi"><h5>Trade Quality &amp; Streaks</h5>${kv("Total / Win / Loss",`${s.total_trades} / ${s.winning_trades} / ${s.losing_trades}`)}${kv("Win Rate / Avg R:R",`${s.win_rate_pct}% / ${s.avg_rr}:1`)}${kv("Avg Win / Avg Loss",`${fmtUsd(s.avg_win)} / ${fmtUsd(-s.avg_loss)}`)}${kv("Max Streaks & Avg Hold",`${s.max_consec_wins}W / ${s.max_consec_losses}L • ${s.avg_hold_min}m`)}</div>
+      <div class="kpi"><h5>Risk-Adjusted Ratios</h5>${kv("Profit Factor / Expectancy",`${s.profit_factor} / ${fmtUsd(s.expectancy)}`)}${kv("Max DD / Recovery Factor",`-${s.max_drawdown_pct}% / ${s.recovery_factor}`,"neg")}${kv("Sharpe / Sortino / Calmar",`${s.sharpe_ratio} / ${s.sortino_ratio} / ${s.calmar_ratio}`)}${kv("CAGR (>=3d span)",s.cagr_pct!==null?s.cagr_pct+"%":"Warming up")}</div>
+      <div class="kpi"><h5>Period PnL (IST)</h5>${kv("Daily PnL (Today)",fmtUsd(s.daily_pnl),cls(s.daily_pnl))}${kv("Weekly PnL (7d)",fmtUsd(s.weekly_pnl),cls(s.weekly_pnl))}${kv("Monthly PnL (30d)",fmtUsd(s.monthly_pnl),cls(s.monthly_pnl))}${kv("Funding Rec / Paid",`${fmtUsd(s.funding_received)} / ${fmtUsd(-s.funding_paid)}`)}</div>`;
 
     const opts={responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{ticks:{color:"#64748b",maxTicksLimit:7},grid:{color:"#1b2334"}},y:{ticks:{color:"#8b98ae"},grid:{color:"#1b2334"}}}};
     mkPChart("chEq",{type:"line",data:{labels:p.equity_curve.map(x=>x.label),datasets:[{data:p.equity_curve.map(x=>x.equity),borderColor:"#0ecb81",backgroundColor:"rgba(14,203,129,.12)",fill:true,pointRadius:0,borderWidth:2}]},options:opts});
@@ -925,39 +1212,21 @@ async function loadPerformance(){
     mkPChart("chDaily",{type:"bar",data:{labels:p.daily_pnl_series.map(x=>x.date),datasets:[{data:p.daily_pnl_series.map(x=>x.pnl),backgroundColor:p.daily_pnl_series.map(x=>x.pnl>=0?"#0ecb81":"#f6465d")}]},options:opts});
 
     $("perfInstBody").innerHTML=(p.by_instrument||[]).map(r=>`<tr><td><strong>${r.symbol}</strong></td><td>${r.trades}</td><td>${r.win_rate}%</td><td>${r.profit_factor}</td><td class="${cls(r.gross_pnl)}">${fmtUsd(r.gross_pnl)}</td><td class="neg">-${fmtUsd(r.fees)}</td><td class="${cls(r.funding)}">${fmtUsd(r.funding)}</td><td class="${cls(r.net_pnl)}">${fmtUsd(r.net_pnl)}</td></tr>`).join("")||'<tr><td colspan="8" style="text-align:center" class="mut">No closed trades yet.</td></tr>';
-    $("perfStratBody").innerHTML=(p.by_strategy||[]).map(r=>`<tr><td><strong>${r.strategy_key}</strong></td><td>${r.trades}</td><td>${r.win_rate}%</td><td>${r.profit_factor}</td><td class="${cls(r.expectancy)}">${fmtUsd(r.expectancy)}</td><td class="neg">-${fmtUsd(r.fees)}</td><td class="${cls(r.net_pnl)}">${fmtUsd(r.net_pnl)}</td></tr>`).join("")||'<tr><td colspan="7" style="text-align:center" class="mut">No forward-test trades yet.</td></tr>';
+    $("perfStratBody").innerHTML=(p.by_strategy||[]).map(r=>`<tr><td><strong>${esc(r.strategy_key)}</strong></td><td>${r.trades}</td><td>${r.win_rate}%</td><td>${r.profit_factor}</td><td class="${cls(r.expectancy)}">${fmtUsd(r.expectancy)}</td><td class="neg">-${r.max_dd_pct}%</td><td>${r.avg_hold_min}m</td><td class="neg">-${fmtUsd(r.fees)}</td><td class="${cls(r.funding)}">${fmtUsd(r.funding)}</td><td class="${cls(r.net_pnl)}">${fmtUsd(r.net_pnl)}</td></tr>`).join("")||'<tr><td colspan="10" style="text-align:center" class="mut">No closed trades yet.</td></tr>';
   }catch(_){}
 }
 
-// --- VIEW 3: Calculators & Journal ---
+// ==================== VIEW 4: CALCULATORS & JOURNAL ====================
 async function runPosCalc(){
   try{
-    const r=await api("/api/bybit-paper/calc/position",{method:"POST",body:JSON.stringify({
-      symbol:$("cSym").value,side:$("cSide").value,leverage:+$("cLev").value,
-      entry_price:+$("cEntry").value,tp_price:+$("cTp").value||null,sl_price:+$("cSl").value||null,qty:+$("cQty").value
-    })});
-    $("posCalcOut").innerHTML=`
-      <div class="prev-kv"><span class="mut">Position Value</span><strong>${fmtUsd(r.position_value)}</strong></div>
-      <div class="prev-kv"><span class="mut">Required Initial Margin</span><strong>${fmtUsd(r.est_margin)}</strong></div>
-      <div class="prev-kv"><span class="mut">Est. Liquidation Price</span><strong class="amb">${r.est_liq_price}</strong></div>
-      <div class="prev-kv"><span class="mut">Potential Net Profit (TP)</span><strong class="pos">${r.potential_profit!==null?fmtUsd(r.potential_profit):"-"}</strong></div>
-      <div class="prev-kv"><span class="mut">Potential Net Loss (SL)</span><strong class="neg">${r.potential_loss!==null?fmtUsd(r.potential_loss):"-"}</strong></div>
-      <div class="prev-kv"><span class="mut">Risk : Reward</span><strong>${r.rr_ratio!==null?r.rr_ratio+" : 1":"-"}</strong></div>`;
+    const r=await api("/api/bybit-paper/calc/position",{method:"POST",body:JSON.stringify({symbol:$("cSym").value,side:$("cSide").value,leverage:+$("cLev").value,entry_price:+$("cEntry").value,tp_price:+$("cTp").value||null,sl_price:+$("cSl").value||null,qty:+$("cQty").value})});
+    $("posCalcOut").innerHTML=`<div class="prev-kv"><span class="mut">Position Value</span><strong>${fmtUsd(r.position_value)}</strong></div><div class="prev-kv"><span class="mut">Required Initial Margin</span><strong>${fmtUsd(r.est_margin)}</strong></div><div class="prev-kv"><span class="mut">Est. Liquidation Price</span><strong class="amb">${r.est_liq_price}</strong></div><div class="prev-kv"><span class="mut">Potential Net Profit (TP)</span><strong class="pos">${r.potential_profit!==null?fmtUsd(r.potential_profit):"-"}</strong></div><div class="prev-kv"><span class="mut">Potential Net Loss (SL)</span><strong class="neg">${r.potential_loss!==null?fmtUsd(r.potential_loss):"-"}</strong></div><div class="prev-kv"><span class="mut">Risk : Reward</span><strong>${r.rr_ratio!==null?r.rr_ratio+" : 1":"-"}</strong></div>`;
   }catch(e){$("posCalcOut").innerHTML=`<span class="neg">${e.message}</span>`;}
 }
-
 async function runRiskCalc(){
   try{
-    const r=await api("/api/bybit-paper/calc/risk",{method:"POST",body:JSON.stringify({
-      symbol:$("rSym").value,side:$("rSide").value,risk_pct:+$("rPct").value,
-      entry_price:+$("rEntry").value,sl_price:+$("rSl").value,tp_price:+$("rTp").value||null,leverage:+$("rLev").value
-    })});
-    $("riskCalcOut").innerHTML=`
-      <div class="prev-kv"><span class="mut">Recommended Position Size</span><strong class="pos">${r.recommended_qty} ${r.symbol.replace("USDT","")} (${fmtUsd(r.position_value)})</strong></div>
-      <div class="prev-kv"><span class="mut">Max Acceptable Loss (${r.risk_pct}%)</span><strong class="neg">-${fmtUsd(r.max_acceptable_loss)}</strong></div>
-      <div class="prev-kv"><span class="mut">Stop Distance / Est. Margin</span><strong>${r.stop_distance_pct}% / ${fmtUsd(r.est_margin)}</strong></div>
-      <div class="prev-kv"><span class="mut">Est. Liquidation Price</span><strong class="amb">${r.est_liq_price}</strong></div>
-      <div class="prev-kv"><span class="mut">Total Portfolio Exposure</span><strong>${fmtUsd(r.total_portfolio_exposure_usd)} (${r.portfolio_leverage_x}x equity)</strong></div>`;
+    const r=await api("/api/bybit-paper/calc/risk",{method:"POST",body:JSON.stringify({symbol:$("rSym").value,side:$("rSide").value,risk_pct:+$("rPct").value,entry_price:+$("rEntry").value,sl_price:+$("rSl").value,tp_price:+$("rTp").value||null,leverage:+$("rLev").value})});
+    $("riskCalcOut").innerHTML=`<div class="prev-kv"><span class="mut">Recommended Size</span><strong class="pos">${r.recommended_qty} ${r.symbol.replace("USDT","")} (${fmtUsd(r.position_value)})</strong></div><div class="prev-kv"><span class="mut">Max Acceptable Loss (${r.risk_pct}%)</span><strong class="neg">-${fmtUsd(r.max_acceptable_loss)}</strong></div><div class="prev-kv"><span class="mut">Stop Distance / Est. Margin</span><strong>${r.stop_distance_pct}% / ${fmtUsd(r.est_margin)}</strong></div><div class="prev-kv"><span class="mut">Est. Liquidation Price</span><strong class="amb">${r.est_liq_price}</strong></div><div class="prev-kv"><span class="mut">Total Portfolio Exposure</span><strong>${fmtUsd(r.total_portfolio_exposure_usd)} (${r.portfolio_leverage_x}x eq)</strong></div>`;
   }catch(e){$("riskCalcOut").innerHTML=`<span class="neg">${e.message}</span>`;}
 }
 
@@ -967,25 +1236,24 @@ async function loadJournal(){
     const r=await api("/api/bybit-paper/journal");
     JOURNAL_CACHE=r.entries||[];
     $("journalBody").innerHTML=JOURNAL_CACHE.length?JOURNAL_CACHE.map((j,i)=>`<tr>
-      <td>${istTime(j.close_ts_ms)}</td><td><strong>${j.symbol}</strong></td>
-      <td class="${j.side==='LONG'?'pos':'neg'}">${j.side}</td><td>${j.strategy_key}</td><td>${j.qty}</td>
-      <td>${j.entry_price} → ${j.exit_price}</td><td class="${cls(j.net_pnl)}">${fmtUsd(j.net_pnl)}</td>
-      <td class="mut" style="max-width:190px;overflow:hidden;text-overflow:ellipsis">${j.entry_reason||"-"} / ${j.exit_reason||"-"}</td>
-      <td class="mut" style="max-width:190px;overflow:hidden;text-overflow:ellipsis">${j.notes||""} ${j.mistakes?`[Mistake: ${j.mistakes}]`:""}${j.screenshot_data?" 📷":""}</td>
+      <td>${istTime(j.close_ts_ms)}</td><td class="mut">${esc(j.algo_id||"MANUAL")}</td><td><strong>${j.symbol}</strong></td>
+      <td class="${j.side==='LONG'?'pos':'neg'}">${j.side}</td><td>${esc(j.strategy_key)}</td><td>${j.qty}</td>
+      <td>${j.entry_price} → ${j.exit_price}</td><td>${j.r_multiple!==null&&j.r_multiple!==undefined?j.r_multiple+"R":"-"}</td>
+      <td class="${cls(j.net_pnl)}">${fmtUsd(j.net_pnl)}</td>
+      <td class="mut" style="max-width:200px;overflow:hidden;text-overflow:ellipsis">${esc(j.exit_reason||"")} ${esc(j.notes||"")}${j.screenshot_data?" 📷":""}</td>
       <td><button class="btn btn-sec btn-sm" onclick="openJournalModal(${i})">Edit</button></td>
-    </tr>`).join(""):'<tr><td colspan="10" style="text-align:center;padding:16px" class="mut">Closed paper trades will automatically appear here.</td></tr>';
+    </tr>`).join(""):'<tr><td colspan="11" style="text-align:center;padding:16px" class="mut">Closed paper trades automatically save here permanently.</td></tr>';
   }catch(_){}
 }
-
 function openJournalModal(idx){
   const j=JOURNAL_CACHE[idx]; if(!j)return;
   openModal(`
     <h3 style="margin:0 0 8px;color:var(--amb)">Trade Journal — ${j.symbol} (${j.side})</h3>
-    <label class="fl">Strategy Name</label><input id="jStrat" value="${(j.strategy_key||"").replace(/"/g,"&quot;")}">
-    <label class="fl">Entry Reason</label><input id="jEnt" value="${(j.entry_reason||"").replace(/"/g,"&quot;")}">
-    <label class="fl">Exit Reason</label><input id="jEx" value="${(j.exit_reason||"").replace(/"/g,"&quot;")}">
-    <label class="fl">Notes</label><textarea id="jNotes" rows="3">${j.notes||""}</textarea>
-    <label class="fl">Mistakes &amp; Observations</label><textarea id="jMist" rows="2">${j.mistakes||""}</textarea>
+    <label class="fl">Strategy Name</label><input id="jStrat" value="${esc(j.strategy_key)}">
+    <label class="fl">Entry Reason</label><input id="jEnt" value="${esc(j.entry_reason)}">
+    <label class="fl">Exit Reason</label><input id="jEx" value="${esc(j.exit_reason)}">
+    <label class="fl">Notes</label><textarea id="jNotes" rows="3">${esc(j.notes)}</textarea>
+    <label class="fl">Mistakes &amp; Observations</label><textarea id="jMist" rows="2">${esc(j.mistakes)}</textarea>
     <label class="fl">Screenshot (PNG/JPG)</label><input id="jFile" type="file" accept="image/*">
     ${j.screenshot_data?`<img src="${j.screenshot_data}" style="max-width:100%;border-radius:6px;margin-top:6px">`:""}
     <div style="display:flex;gap:8px;margin-top:12px;justify-content:flex-end">
@@ -994,88 +1262,54 @@ function openJournalModal(idx){
     </div>`);
 }
 async function saveJournal(jid){
-  let ss=null;
-  const f=$("jFile").files[0];
-  if(f){
-    ss=await new Promise(res=>{const rd=new FileReader();rd.onload=()=>res(rd.result);rd.readAsDataURL(f);});
-  }
+  let ss=null; const f=$("jFile").files[0];
+  if(f){ss=await new Promise(res=>{const rd=new FileReader();rd.onload=()=>res(rd.result);rd.readAsDataURL(f);});}
   const body={strategy_key:$("jStrat").value,entry_reason:$("jEnt").value,exit_reason:$("jEx").value,notes:$("jNotes").value,mistakes:$("jMist").value};
   if(ss)body.screenshot_data=ss;
   await api(`/api/bybit-paper/journal/${jid}`,{method:"POST",body:JSON.stringify(body)});
   closeModal();loadJournal();
 }
 
-// --- VIEW 4: Strategy Forward-Tester ---
-function renderBots(bData){
-  if(!bData)return;
-  if(!$("bStrat").options.length && bData.available_strategies){
-    $("bStrat").innerHTML=bData.available_strategies.map(s=>`<option value="${s.key}">${s.name}</option>`).join("");
-  }
-  const bots=bData.bots||[];
-  $("botsBody").innerHTML=bots.length?bots.map(b=>`<tr>
-    <td><strong>${b.symbol}</strong></td><td>${b.strategy_key}</td><td>${b.tf_min}m</td>
-    <td>${b.risk_pct}% / ${b.leverage}x</td>
-    <td><span class="pill ${b.enabled?'p-grn':'p-mut'}">${b.enabled?"RUNNING":"PAUSED"}</span></td>
-    <td>${b.signals_count}</td>
-    <td>
-      <button class="btn btn-sec btn-sm" onclick="toggleBot(${JSON.stringify(b).replace(/"/g,'&quot;')})">${b.enabled?"Pause":"Resume"}</button>
-      <button class="btn btn-short btn-sm" onclick="delBot('${b.bot_id}')">Delete</button>
-    </td>
-  </tr>`).join(""):'<tr><td colspan="7" style="text-align:center;padding:14px" class="mut">No live forward-test bots configured yet.</td></tr>';
-
-  $("sigLogBody").innerHTML=(bData.signal_log||[]).map(l=>`<tr>
-    <td>${istTime(l.ts_ms)}</td><td><strong>${l.symbol}</strong></td><td>${l.strategy_key}</td>
-    <td><span class="pill p-blu">${l.status}</span></td><td class="mut">${l.detail}</td>
-  </tr>`).join("")||'<tr><td colspan="5" style="text-align:center;padding:14px" class="mut">Signals will log here as live Bybit footprint bars close.</td></tr>';
-}
-async function saveBot(en){
-  try{
-    const r=await api("/api/bybit-paper/bots",{method:"POST",body:JSON.stringify({
-      symbol:$("bSym").value,strategy_key:$("bStrat").value,tf_min:+$("bTf").value,
-      direction:$("bDir").value,risk_pct:+$("bRisk").value,leverage:+$("bLev").value,
-      sl_mult:+$("bSl").value,tp_mult:+$("bTp").value,vol_mult:+$("bVol").value,
-      use_trail:$("bTrail").checked,enabled:en
-    })});
-    renderBots(r);
-  }catch(e){alert(e.message);}
-}
-async function toggleBot(b){
-  const r=await api("/api/bybit-paper/bots",{method:"POST",body:JSON.stringify({...b,enabled:!b.enabled})});
-  renderBots(r);
-}
-async function delBot(id){
-  const r=await api(`/api/bybit-paper/bots/${id}`,{method:"DELETE"});
-  renderBots(r);
-}
-
-// --- VIEW 5: Account & Ledger ---
+// ==================== VIEW 5: ACCOUNT & BACKUPS ====================
 function renderLedger(rows){
   $("ledgerBody").innerHTML=(rows||[]).map(l=>`<tr>
-    <td>${istTime(l.ts_ms)}</td><td><span class="pill p-blu">${l.kind}</span></td><td>${l.symbol||"-"}</td>
-    <td class="${cls(l.amount)}">${fmtUsd(l.amount)}</td><td>${fmtUsd(l.balance_after)}</td><td class="mut">${l.note}</td>
+    <td>${istTime(l.ts_ms)}</td><td class="mut">${esc(l.algo_id||"MANUAL")}</td><td><span class="pill p-blu">${l.kind}</span></td><td>${l.symbol||"-"}</td>
+    <td class="${cls(l.amount)}">${fmtUsd(l.amount)}</td><td>${fmtUsd(l.balance_after)}</td><td class="mut">${esc(l.note)}</td>
   </tr>`).join("");
 }
-async function depositFunds(){
-  try{await api("/api/bybit-paper/account/deposit",{method:"POST",body:JSON.stringify({amount:+$("aAmt").value})});loadFullState();alert("Virtual funds added (PAPER TRADING).");}catch(e){alert(e.message);}
+async function loadBackupStatus(){
+  try{
+    const b=await api("/api/bybit-paper/backup/status");
+    $("backupInfo").innerHTML=`
+      <div><strong>External DB (Outside Git):</strong> <code style="color:var(--grn)">${esc(b.db_path)}</code></div>
+      <div><strong>Backup Dir:</strong> <code>${esc(b.backup_dir)}</code></div>
+      <div><strong>Cloud Sync:</strong> <span class="blu">${esc(b.last_cloud_status)}</span></div>
+      <div class="mut" style="margin-top:4px">Future website edits or <code>git pull</code> NEVER touch this folder.</div>`;
+    $("backupListBody").innerHTML=(b.backups||[]).map(x=>`<tr><td>${esc(x.file)}</td><td>${x.size_kb} KB</td></tr>`).join("")||'<tr><td colspan="2" class="mut" style="text-align:center">No snapshots yet — click Backup Now.</td></tr>';
+  }catch(_){}
 }
-async function withdrawFunds(){
-  try{await api("/api/bybit-paper/account/withdraw",{method:"POST",body:JSON.stringify({amount:+$("aAmt").value})});loadFullState();alert("Virtual funds withdrawn.");}catch(e){alert(e.message);}
+async function runBackupNow(){
+  try{
+    const r=await api("/api/bybit-paper/backup/now",{method:"POST",body:JSON.stringify({upload_cloud:true})});
+    alert(`Backup Created: ${r.file} (${r.size_kb} KB)\nCloud: ${r.cloud_status}`);
+    loadBackupStatus();loadAlgoDashboard();
+  }catch(e){alert("Backup failed: "+e.message);}
 }
+async function depositFunds(){try{await api("/api/bybit-paper/account/deposit",{method:"POST",body:JSON.stringify({amount:+$("aAmt").value})});loadFullState();alert("Virtual funds added.");}catch(e){alert(e.message);}}
+async function withdrawFunds(){try{await api("/api/bybit-paper/account/withdraw",{method:"POST",body:JSON.stringify({amount:+$("aAmt").value})});loadFullState();alert("Virtual funds withdrawn.");}catch(e){alert(e.message);}}
 async function resetAccount(){
-  if(!confirm(`Reset PAPER TRADING account to $${$("aResetBal").value}? This clears paper positions, orders, executions & journal.`))return;
+  if(!confirm(`Reset PAPER TRADING account to $${$("aResetBal").value}? (Algo configs & presets are preserved.)`))return;
   try{await api("/api/bybit-paper/account/reset",{method:"POST",body:JSON.stringify({initial_balance:+$("aResetBal").value})});loadFullState();loadPerformance();}catch(e){alert(e.message);}
 }
-async function saveFees(){
-  try{await api("/api/bybit-paper/account/fees",{method:"POST",body:JSON.stringify({maker_fee_rate:+$("aMaker").value,taker_fee_rate:+$("aTaker").value})});loadFullState();alert("Fee rates updated.");}catch(e){alert(e.message);}
-}
+async function saveFees(){try{await api("/api/bybit-paper/account/fees",{method:"POST",body:JSON.stringify({maker_fee_rate:+$("aMaker").value,taker_fee_rate:+$("aTaker").value})});loadFullState();alert("Fee rates updated.");}catch(e){alert(e.message);}}
 async function runAudit(){
   const a=await api("/api/bybit-paper/account/audit");
-  $("auditOut").innerHTML=`Status: <strong class="${a.reconciled?'pos':'neg'}">${a.reconciled?'RECONCILED (EXACT MATCH)':'MISMATCH'}</strong> | Wallet: ${fmtUsd(a.wallet_balance)} | Ledger Sum: ${fmtUsd(a.ledger_sum)} | Diff: $${a.diff} (${a.entry_count} entries)`;
+  $("auditOut").innerHTML=`Status: <strong class="${a.reconciled?'pos':'neg'}">${a.reconciled?'RECONCILED (EXACT MATCH)':'MISMATCH'}</strong> | Wallet: ${fmtUsd(a.wallet_balance)} | Ledger Sum: ${fmtUsd(a.ledger_sum)} | Diff: $${a.diff} | Schema v${a.schema_version}`;
 }
 
 function populateSymbolSelects(wl){
   const opts=(wl||[]).map(w=>`<option value="${w.symbol}">${w.symbol}</option>`).join("");
-  ["cSym","rSym","bSym"].forEach(id=>{if(!$(id).options.length)$(id).innerHTML=opts;});
+  ["cSym","rSym"].forEach(id=>{if(!$(id).options.length)$(id).innerHTML=opts;});
 }
 
 async function loadFullState(){
@@ -1088,13 +1322,9 @@ async function loadFullState(){
     renderMarket(s.market);
     renderAccountStrip(s.account, s.health);
     renderBottomTable();
-    renderBots(s.bots);
     renderLedger(s.ledger);
     drawPositionLines();
-    if(s.account){
-      $("aMaker").value=s.account.maker_fee_rate;
-      $("aTaker").value=s.account.taker_fee_rate;
-    }
+    if(s.account){$("aMaker").value=s.account.maker_fee_rate;$("aTaker").value=s.account.taker_fee_rate;}
     refreshPreview();
   }catch(_){}
 }
@@ -1107,15 +1337,15 @@ function connectUiWs(){
       try{
         const d=JSON.parse(ev.data);
         if(!STATE)STATE={};
-        STATE.health=d.health;
-        STATE.watchlist=d.watchlist;
-        STATE.market=d.market;
-        STATE.account=d.account;
-        STATE.open_orders=d.open_orders;
-        renderWatchlist();
-        renderMarket(d.market);
-        renderAccountStrip(d.account, d.health);
+        STATE.health=d.health; STATE.watchlist=d.watchlist; STATE.market=d.market;
+        STATE.account=d.account; STATE.open_orders=d.open_orders;
+        renderWatchlist(); renderMarket(d.market); renderAccountStrip(d.account, d.health);
         if(["positions","open_orders"].includes(BOT_TAB))renderBottomTable();
+        if(ALGO_DASH && d.algo_events){
+          ALGO_DASH.events=d.algo_events;
+          ALGO_DASH.portfolio_risk=d.portfolio_risk||ALGO_DASH.portfolio_risk;
+          if($("view-algo").classList.contains("act"))renderAlgoEvents();
+        }
       }catch(_){}
     };
     WS.onclose=()=>{setTimeout(connectUiWs,3000);};
@@ -1125,8 +1355,13 @@ function connectUiWs(){
 initChart();
 loadFullState();
 loadKlines();
+loadAlgoDashboard();
+loadBackupStatus();
 connectUiWs();
-POLL_TMR=setInterval(loadFullState, 6000);
+POLL_TMR=setInterval(()=>{
+  loadFullState();
+  if($("view-algo").classList.contains("act"))loadAlgoDashboard();
+}, 6000);
 </script>
 </body>
 </html>

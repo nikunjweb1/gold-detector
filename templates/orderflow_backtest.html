@@ -325,7 +325,10 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
         <h3 style="margin:0" id="activeName">Strategy</h3>
         <div style="font-size:12px;color:var(--mut)" id="activeDesc"></div>
       </div>
-      <span id="activeBadge" class="pill p-muted">-</span>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button class="btn btn-g" style="padding:5px 10px;font-size:11.5px" onclick="deployActiveToAlgo()">Deploy Active Setup → Live Algo</button>
+        <span id="activeBadge" class="pill p-muted">-</span>
+      </div>
     </div>
     <div class="grid4">
       <div class="kcard"><h4>Profitability</h4><div id="kpiProf"></div></div>
@@ -785,7 +788,10 @@ function renderOptResult(res){
       <td class="${cls(m.sharpe)}">${m.sharpe}</td>
       <td class="${cls(m.calmar)}">${m.calmar}</td>
       <td>${oosHtml}</td>
-      <td><button class="btn btn-p" style="padding:4px 9px;font-size:11px" onclick="applyOptSetup(${idx})">Apply &amp; Inspect</button></td>
+      <td style="display:flex;gap:4px;justify-content:flex-end">
+        <button class="btn btn-p" style="padding:4px 8px;font-size:11px" onclick="applyOptSetup(${idx})">Inspect</button>
+        <button class="btn btn-g" style="padding:4px 8px;font-size:11px" onclick="deployOptToAlgo(${idx})" title="Promote exact winning setup + backtest baseline to Live Algo Control Center">Deploy Live</button>
+      </td>
     </tr>`;
   }).join("");
 }
@@ -983,6 +989,78 @@ loadStatus();
 pollOpt();
 loadTickSsdStatus();
 pollTickBacktest(false);
+
+window.deployOptToAlgo = async idx => {
+  if(!OPT_RES) return;
+  const s = OPT_RES.strategies[idx];
+  if(!s || !s.best) return;
+  const p = s.best.params, m = s.best.metrics;
+  const autoStart = confirm(`Promote "${s.name}" (${OPT_RES.symbol} ${p.tf_min}m) to Algo Control Center?\n\nClick OK to start RUNNING immediately, or Cancel to save as PAUSED (you can review & start on /bybit-paper).`);
+  try{
+    const res = await safeJson(await fetch("/api/bybit-paper/algo/deploy-from-backtest", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({
+        symbol: OPT_RES.symbol,
+        symbols: [OPT_RES.symbol],
+        strategy_key: s.key,
+        source: OPT_RES.source,
+        tf_min: p.tf_min,
+        direction: p.direction || "BOTH",
+        sl_mult: p.sl_mult,
+        tp_mult: p.tp_mult,
+        vol_mult: p.vol_mult,
+        cooldown: p.cooldown,
+        sig_thresh: p.sig_thresh,
+        use_be_trail: !!p.use_trail,
+        risk_pct: p.risk_pct,
+        leverage: +$("lev").value || 3,
+        auto_start: autoStart,
+        backtest_baseline: {
+          trades: m.trades, win_rate: m.win_rate, expectancy: m.expectancy,
+          total_fees: m.total_fees, max_dd_pct: m.max_dd_pct,
+          sharpe: m.sharpe, net_pnl: m.net_pnl, avg_hold_min: m.avg_hold_min || null
+        }
+      })
+    }));
+    alert(`Deployed "${res.algo.name}" (${res.algo.status}) to Bybit Paper Algo Control Center!\n\nOpen "7. Bybit Paper Trading → Algo Control Center" to monitor live forward-test vs. backtest.`);
+  }catch(e){ showErr("Deploy failed: " + e.message); }
+};
+
+window.deployActiveToAlgo = async () => {
+  if(!DATA || !DATA.strategies || !DATA.strategies[ACTIVE_KEY]) return;
+  const s = DATA.strategies[ACTIVE_KEY], m = s.metrics;
+  const autoStart = confirm(`Promote "${s.name}" (${DATA.symbol} ${DATA.tf_min}m) with current settings to Algo Control Center?\n\nOK = Start RUNNING now | Cancel = Save as PAUSED.`);
+  try{
+    const res = await safeJson(await fetch("/api/bybit-paper/algo/deploy-from-backtest", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({
+        symbol: DATA.symbol,
+        symbols: [DATA.symbol],
+        strategy_key: s.key,
+        source: DATA.source || "tick",
+        tf_min: DATA.tf_min || +$("tf").value,
+        entry_mode: DATA.tick_mode === "intrabar" ? "INTRABAR" : "CANDLE_CLOSE",
+        direction: $("dir").value,
+        sl_mult: +$("slm").value,
+        tp_mult: +$("tpm").value,
+        vol_mult: +$("volm").value,
+        cooldown: +$("cd").value,
+        sig_thresh: $("sigThresh").value === "" ? null : +$("sigThresh").value,
+        use_be_trail: $("trail").checked,
+        risk_pct: +$("risk").value,
+        leverage: +$("lev").value || 3,
+        auto_start: autoStart,
+        backtest_baseline: {
+          trades: m.trades, win_rate: m.win_rate, expectancy: m.expectancy,
+          total_fees: m.total_fees, max_dd_pct: m.max_dd_pct,
+          sharpe: m.sharpe, net_pnl: m.net_pnl, avg_hold_min: m.avg_hold_min
+        }
+      })
+    }));
+    alert(`Deployed "${res.algo.name}" (${res.algo.status}) to Algo Control Center!`);
+  }catch(e){ showErr("Deploy failed: " + e.message); }
+};
+
 </script>
 </body>
 </html>
