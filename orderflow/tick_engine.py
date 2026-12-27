@@ -109,6 +109,7 @@ def get_local_ticks_status() -> Dict[str, Any]:
             merged_count += 1
             per_sym[sym] = {
                 "merged": True,
+                "sweep_collapsed": bool((m or {}).get("sweep_collapsed")),
                 "days": int((m or {}).get("days") or 365),
                 "rows": int((m or {}).get("rows") or 0),
                 "size_gb": sz_gb,
@@ -176,7 +177,21 @@ def start_local_tick_sync(symbol: str, remote: str = "gdrive5tb", vault_root: st
                     TICK_SYNC_STATE["done_files"] = idx
                 TICK_SYNC_STATE["msg"] = f"All {len(targets)} coins pulled & merged into 1 fast file/coin on VM SSD!"
             else:
-                # Single-coin live progress bar during rclone copy + automatic single-file merge
+                # Fast v8 path: pull 1 lossless archive file (+ any monthly/staging deltas) directly!
+                from orderflow.tick_compactor import _pull_v8_cloud_layout
+                v8_res = _pull_v8_cloud_layout(
+                    sym, remote=remote, vault_root=vault_root,
+                    progress_cb=lambda m_txt: TICK_SYNC_STATE.__setitem__("msg", m_txt),
+                )
+                if v8_res is not None:
+                    TICK_SYNC_STATE["done_files"] = TICK_SYNC_STATE["total_files"]
+                    TICK_SYNC_STATE["msg"] = (
+                        f"Ready (v8 Lossless 1-File): {sym} • {v8_res['days']}d • "
+                        f"{v8_res['rows']:,} sweep ticks ({v8_res['size_gb']:.2f} GB)"
+                    )
+                    return
+
+                # Legacy fallback: live progress bar during 365-file rclone copy + merge
                 dst_dir = os.path.join(TICKS_DIR, sym)
                 os.makedirs(dst_dir, exist_ok=True)
                 src_remote = f"{remote}:{vault_root}/{sym}"
@@ -708,11 +723,11 @@ def _read_day_ticks_from_con(
     - Row-group pruning: filters `ts_ms >= start AND ts_ms < end` on sorted merged Parquet.
     """
     col_sql = "ts_ms, price, size, side" if need_flow_cols else "ts_ms, price"
-    if merged_fp is not None:
+    if daily_fp is not None:
+        q = f"SELECT {col_sql} FROM read_parquet('{daily_fp}')"
+    else:
         s_ms, e_ms = _utc_day_bounds_ms(d_str)
         q = f"SELECT {col_sql} FROM read_parquet('{merged_fp}') WHERE ts_ms >= {s_ms} AND ts_ms < {e_ms}"
-    else:
-        q = f"SELECT {col_sql} FROM read_parquet('{daily_fp}')"
 
     cols = con.execute(q).fetchnumpy()
     ts_ms = np.asarray(cols["ts_ms"], dtype=np.int64)
@@ -755,13 +770,23 @@ def _resolve_tick_source(sym: str, days: int, con: Any) -> Tuple[Optional[str], 
             d_end = datetime.fromtimestamp(int(max_ts) / 1000.0, tz=timezone.utc).date()
             total_rows = int(row_cnt)
 
-        span = (d_end - d_start).days + 1
+        # Include any newer local daily catch-up files written after merged_end
+        daily_map: Dict[str, str] = {}
+        sdir = os.path.join(TICKS_DIR, sym)
+        if os.path.isdir(sdir):
+            end_iso = d_end.isoformat()
+            for f in sorted(glob.glob(os.path.join(sdir, f"{sym}_*_ticks.parquet"))):
+                d_tag = os.path.basename(f).replace(f"{sym}_", "").replace("_ticks.parquet", "")
+                if d_tag > end_iso:
+                    daily_map[d_tag] = f
+                    d_end = max(d_end, datetime.fromisoformat(d_tag).date())
+
         eff_start = max(d_start, d_end - timedelta(days=days - 1))
         tick_dates = [
             (eff_start + timedelta(days=k)).isoformat()
             for k in range((d_end - eff_start).days + 1)
         ]
-        return merged_fp, {}, tick_dates, total_rows
+        return merged_fp, daily_map, tick_dates, total_rows
 
     # Fallback: daily files
     sdir = os.path.join(TICKS_DIR, sym)
@@ -810,6 +835,21 @@ def run_tick_backtest_sync(payload: Dict[str, Any]) -> Dict[str, Any]:
         "direction": str(payload.get("direction") or "BOTH").upper(),
         "sig_thresh": float(payload["sig_thresh"]) if payload.get("sig_thresh") not in (None, "") else None,
     }
+
+    auto_fetch_cleanup = bool(payload.get("auto_fetch_cleanup", False))
+    remote_name = str(payload.get("remote") or "gdrive5tb")
+    fetched_ephemerally = False
+
+    # Zero-SSD Mode: auto-fetch single lossless archive from Drive if coin isn't on SSD yet
+    merged_check = os.path.join(MERGED_TICKS_DIR, f"{sym}.parquet")
+    daily_check = glob.glob(os.path.join(TICKS_DIR, sym, f"{sym}_*_ticks.parquet"))
+    if auto_fetch_cleanup and (not os.path.exists(merged_check)) and (not daily_check):
+        TICK_RUN_STATE["msg"] = f"Zero-SSD Mode: pulling {sym} from {remote_name}: (1 fast archive file)..."
+        pull_and_merge_symbol(
+            sym, remote=remote_name, cleanup_daily=True,
+            progress_cb=lambda m_txt: TICK_RUN_STATE.__setitem__("msg", f"Zero-SSD Pull: {m_txt}"),
+        )
+        fetched_ephemerally = True
 
     # Persistent single DuckDB connection for the entire backtest run
     con = duckdb.connect(":memory:")
@@ -1165,6 +1205,11 @@ def run_tick_backtest_sync(payload: Dict[str, Any]) -> Dict[str, Any]:
                 time.sleep(0.001)
     finally:
         con.close()
+        if auto_fetch_cleanup:
+            try:
+                clear_local_ticks(sym)
+            except Exception:
+                pass
 
     results = {}
     comparison = []
@@ -1209,7 +1254,9 @@ def run_tick_backtest_sync(payload: Dict[str, Any]) -> Dict[str, Any]:
         "ok": True,
         "engine": "raw_tick",
         "tick_mode": tick_mode,
-        "storage_mode": "merged_1file" if merged_fp else "daily_files",
+        "storage_mode": ("zero_ssd_cleaned" if auto_fetch_cleanup else ("merged_1file" if merged_fp else "daily_files")),
+        "fetched_ephemerally": fetched_ephemerally,
+        "auto_cleaned_ssd": auto_fetch_cleanup,
         "symbol": sym,
         "tf_min": tf_min,
         "source": "tick",

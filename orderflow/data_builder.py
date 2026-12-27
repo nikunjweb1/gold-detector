@@ -19,6 +19,7 @@ MERGED_TICKS_DIR = os.path.join(BASE_DIR, "cache", "ticks_merged")
 VP_PATH = os.path.join(BASE_DIR, "cache", "daily_vp.json")
 FAST_VP_PATH = os.path.join(BASE_DIR, "cache", "daily_vp_fast.json")
 VAULT_PROGRESS_PATH = os.path.join(BASE_DIR, "cache", "vault_progress.json")
+VAULT_MANIFEST_PATH = os.path.join(BASE_DIR, "cache", "vault_manifest.json")
 TMP_GZ = "/tmp/gd_bybit_ticks.csv.gz"
 TMP_ZIP = "/tmp/gd_binance_kline.zip"
 TMP_CSV = "/tmp/gd_binance_kline.csv"

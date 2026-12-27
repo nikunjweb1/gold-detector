@@ -211,6 +211,151 @@ def merge_symbol_ticks(
     return entry
 
 
+def _rclone_lsf_dir(remote_path: str, suffix: str = ".parquet") -> List[str]:
+    proc = subprocess.run(
+        ["rclone", "lsf", "--files-only", remote_path],
+        capture_output=True, text=True, timeout=90, check=False,
+    )
+    if proc.returncode != 0:
+        return []
+    return sorted(ln.strip() for ln in proc.stdout.splitlines() if ln.strip().endswith(suffix))
+
+
+def _pull_v8_cloud_layout(
+    sym: str,
+    remote: str,
+    vault_root: str,
+    progress_cb: Optional[Callable[[str], None]] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Fast v8 Pull: downloads ONLY 1 yearly archive file (`archive/{SYM}_*.parquet`)
+    plus any sealed monthly (`monthly/{SYM}/`) and active staging (`_staging/{SYM}/`)
+    files -> 10x faster than pulling 365 daily files!
+    Returns merged metadata entry if v8 archive exists on Drive, else None (triggers legacy fallback).
+    """
+    arch_dir = f"{remote}:{vault_root}/archive"
+    arch_files = [
+        f for f in _rclone_lsf_dir(arch_dir, ".parquet")
+        if f.startswith(f"{sym}_")
+    ]
+    if not arch_files:
+        return None
+
+    mon_dir = f"{remote}:{vault_root}/monthly/{sym}"
+    stg_dir = f"{remote}:{vault_root}/_staging/{sym}"
+    mon_files = _rclone_lsf_dir(mon_dir, ".parquet")
+    stg_files = _rclone_lsf_dir(stg_dir, ".parquet")
+
+    os.makedirs(MERGED_TICKS_DIR, exist_ok=True)
+    merged_path = os.path.join(MERGED_TICKS_DIR, f"{sym}.parquet")
+    tmp_dir = f"/tmp/gd_v8_pull_{sym}_{os.getpid()}"
+    os.makedirs(tmp_dir, exist_ok=True)
+    tmp_merged = f"{merged_path}.tmp.{os.getpid()}"
+    t0 = time.time()
+
+    try:
+        total_f = len(arch_files) + len(mon_files) + len(stg_files)
+        if progress_cb:
+            progress_cb(
+                f"Fast v8 Pull {sym}: {len(arch_files)} archive + {len(mon_files)} monthly + "
+                f"{len(stg_files)} staging file(s) from {remote}:..."
+            )
+
+        local_parts: List[str] = []
+        # Fast direct download of single archive file when no monthly/staging deltas exist!
+        if len(arch_files) == 1 and not mon_files and not stg_files:
+            cmd = [
+                "rclone", "copyto", f"{arch_dir}/{arch_files[0]}", tmp_merged,
+                "--retries", "3", "--contimeout", "30s", "--timeout", "600s",
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=900, check=False)
+            if proc.returncode != 0:
+                raise RuntimeError((proc.stderr or proc.stdout or f"rclone exit {proc.returncode}").strip()[:240])
+            con = duckdb.connect(":memory:")
+            con.execute("SET memory_limit='260MB'; SET threads=1;")
+            try:
+                row_cnt, min_ts, max_ts = con.execute(
+                    f"SELECT COUNT(*), MIN(ts_ms), MAX(ts_ms) FROM read_parquet('{tmp_merged}')"
+                ).fetchone()
+            finally:
+                con.close()
+            if not row_cnt or min_ts is None or max_ts is None:
+                raise RuntimeError(f"Pulled archive for {sym} is empty.")
+            os.replace(tmp_merged, merged_path)
+        else:
+            # Download archives, monthly, and staging files in chronological order
+            idx_seq = 0
+            for src_dir, flist in ((arch_dir, arch_files), (mon_dir, mon_files), (stg_dir, stg_files)):
+                for fn in flist:
+                    idx_seq += 1
+                    dst_p = os.path.join(tmp_dir, f"{idx_seq:04d}_{fn}")
+                    cmd = [
+                        "rclone", "copyto", f"{src_dir}/{fn}", dst_p,
+                        "--retries", "3", "--contimeout", "30s", "--timeout", "600s",
+                    ]
+                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=900, check=False)
+                    if proc.returncode != 0:
+                        raise RuntimeError(f"Failed pulling {fn}: {(proc.stderr or '')[:180]}")
+                    local_parts.append(dst_p)
+
+            sql_files = "[" + ",".join("'" + p.replace("'", "''") + "'" for p in local_parts) + "]"
+            con = duckdb.connect(":memory:")
+            con.execute("SET memory_limit='280MB'; SET threads=1; SET preserve_insertion_order=true;")
+            try:
+                con.execute(f"""
+                    COPY (
+                        SELECT
+                            CAST(ts_ms AS BIGINT) AS ts_ms,
+                            CAST(price AS DOUBLE) AS price,
+                            CAST(size AS DOUBLE) AS size,
+                            CAST(side AS TINYINT) AS side
+                        FROM read_parquet({sql_files})
+                    ) TO '{tmp_merged}' (FORMAT PARQUET, COMPRESSION ZSTD, COMPRESSION_LEVEL 6, ROW_GROUP_SIZE 122880)
+                """)
+                row_cnt, min_ts, max_ts = con.execute(
+                    f"SELECT COUNT(*), MIN(ts_ms), MAX(ts_ms) FROM read_parquet('{tmp_merged}')"
+                ).fetchone()
+            finally:
+                con.close()
+            if not row_cnt or min_ts is None or max_ts is None:
+                raise RuntimeError(f"Merged v8 pull for {sym} has 0 rows.")
+            os.replace(tmp_merged, merged_path)
+
+        start_d = _ms_to_utc_date(int(min_ts))
+        end_d = _ms_to_utc_date(int(max_ts))
+        span_days = (datetime.fromisoformat(end_d) - datetime.fromisoformat(start_d)).days + 1
+        sz_gb = round(os.path.getsize(merged_path) / (1024 ** 3), 3)
+        meta = load_merged_meta()
+        entry = {
+            "symbol": sym,
+            "merged": True,
+            "sweep_collapsed": True,
+            "days": int(span_days),
+            "rows": int(row_cnt),
+            "size_gb": sz_gb,
+            "start": start_d,
+            "end": end_d,
+            "min_ts_ms": int(min_ts),
+            "max_ts_ms": int(max_ts),
+            "updated_ist": _now_ist(),
+        }
+        meta[sym] = entry
+        save_merged_meta(meta)
+        if progress_cb:
+            progress_cb(
+                f"Fast v8 Pull done ({total_f} files in {time.time()-t0:.1f}s): {sym} "
+                f"{row_cnt:,} sweep ticks ({sz_gb:.3f} GB)"
+            )
+        return entry
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        if os.path.exists(tmp_merged):
+            try:
+                os.remove(tmp_merged)
+            except OSError:
+                pass
+
+
 def pull_and_merge_symbol(
     sym: str,
     remote: str = "gdrive5tb",
@@ -218,7 +363,7 @@ def pull_and_merge_symbol(
     cleanup_daily: bool = True,
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Any]:
-    """Pulls raw ticks for `sym` from 5 TB Drive and compacts them into 1 local SSD Parquet."""
+    """Pulls raw/sweep ticks for `sym` from 5 TB Drive (prefers fast v8 archive layout) into 1 local SSD Parquet."""
     sym = sym.upper()
     if sym not in BIN_MAP:
         raise ValueError(f"Unsupported symbol: {sym}")
@@ -227,18 +372,23 @@ def pull_and_merge_symbol(
     if free_gb < MIN_FREE_DISK_GB:
         raise RuntimeError(f"Low SSD free space ({free_gb:.2f} GB). Keep >= {MIN_FREE_DISK_GB:.1f} GB free.")
 
+    # Fast path: v8 cloud layout (`archive/` + `monthly/` + `_staging/`)
+    v8_entry = _pull_v8_cloud_layout(sym, remote=remote, vault_root=vault_root, progress_cb=progress_cb)
+    if v8_entry is not None:
+        return v8_entry
+
+    # Legacy fallback: 365 daily files in `{remote}:{vault_root}/{sym}/`
     meta = load_merged_meta()
     merged_path = os.path.join(MERGED_TICKS_DIR, f"{sym}.parquet")
     prev = meta.get(sym) if os.path.exists(merged_path) else None
 
     rem_files = _rclone_lsf_ticks(remote, vault_root, sym)
     if not rem_files:
-        raise RuntimeError(f"No raw tick files found on {remote}:{vault_root}/{sym}")
+        raise RuntimeError(f"No tick files found on {remote}:{vault_root} for {sym}")
 
     rem_dates = sorted(d for f in rem_files if (d := _extract_date(f)))
     rem_latest = rem_dates[-1] if rem_dates else ""
 
-    # Already completely up-to-date on SSD?
     if prev and prev.get("end") and rem_latest and prev["end"] >= rem_latest and prev.get("days", 0) >= len(rem_dates) - 2:
         if progress_cb:
             progress_cb(f"{sym}: Already merged & up-to-date ({prev['days']}d, {prev['size_gb']} GB)")
@@ -248,7 +398,6 @@ def pull_and_merge_symbol(
     os.makedirs(dst_dir, exist_ok=True)
     src_remote = f"{remote}:{vault_root}/{sym}"
 
-    # Incremental pull if merged file already exists and only a few recent days are missing
     if prev and prev.get("end"):
         missing_files = [f for f in rem_files if (_extract_date(f) or "") > prev["end"]]
     else:
@@ -256,20 +405,16 @@ def pull_and_merge_symbol(
 
     if missing_files:
         if progress_cb:
-            progress_cb(f"Pulling {sym}: {len(missing_files)} files from {remote}: to SSD...")
+            progress_cb(f"Pulling {sym}: {len(missing_files)} legacy files from {remote}: to SSD...")
         if len(missing_files) < len(rem_files):
-            # Pull only the few missing incremental days via --files-from
             list_path = f"/tmp/gd_inc_{sym}_{os.getpid()}.txt"
             with open(list_path, "w", encoding="utf-8") as fh:
                 fh.write("\n".join(missing_files) + "\n")
             cmd = [
                 "rclone", "copy", src_remote, dst_dir,
                 "--files-from", list_path,
-                "--transfers", "8",
-                "--checkers", "16",
-                "--retries", "3",
-                "--contimeout", "30s",
-                "--timeout", "180s",
+                "--transfers", "8", "--checkers", "16", "--retries", "3",
+                "--contimeout", "30s", "--timeout", "180s",
             ]
             try:
                 proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, check=False)
@@ -280,11 +425,8 @@ def pull_and_merge_symbol(
             cmd = [
                 "rclone", "copy", src_remote, dst_dir,
                 "--include", f"{sym}_*_ticks.parquet",
-                "--transfers", "8",
-                "--checkers", "16",
-                "--retries", "3",
-                "--contimeout", "30s",
-                "--timeout", "180s",
+                "--transfers", "8", "--checkers", "16", "--retries", "3",
+                "--contimeout", "30s", "--timeout", "180s",
             ]
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3600, check=False)
 
@@ -293,7 +435,6 @@ def pull_and_merge_symbol(
             raise RuntimeError(f"rclone copy failed for {sym}: {err[:240]}")
 
     return merge_symbol_ticks(sym, cleanup_daily=cleanup_daily, progress_cb=progress_cb)
-
 
 def print_status(symbols: List[str]):
     meta = load_merged_meta()
