@@ -361,12 +361,13 @@ def reshape_symbol(
     os.makedirs(MERGED_TICKS_DIR, exist_ok=True)
     merged_fp = os.path.join(MERGED_TICKS_DIR, f"{sym}.parquet")
     meta = load_merged_meta()
-    manifest = load_manifest()
+    manifest = sync_manifest_from_remote(remote, vault_root)
 
     if not os.path.exists(merged_fp):
         from orderflow.tick_compactor import pull_and_merge_symbol
         _log(f"  Local merged file missing for {sym}; pulling from Drive first...")
         pull_and_merge_symbol(sym, remote=remote, vault_root=vault_root, cleanup_daily=True, progress_cb=_log)
+        meta = load_merged_meta()
 
     prev_meta = meta.get(sym) or {}
     already_sweep = bool(prev_meta.get("sweep_collapsed"))
