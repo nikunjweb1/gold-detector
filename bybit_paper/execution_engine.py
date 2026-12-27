@@ -1,24 +1,25 @@
 """
-Realistic Bybit USDT Perpetual Paper Trading Execution Engine.
+Realistic Bybit USDT Perpetual Paper Trading Execution Engine (v10).
 
 Features:
+  - Isolated Virtual Sub-Positions per Algorithm: `(account_id, algo_id, symbol)`
+    (manual terminal trades use `algo_id='MANUAL'`). Multiple strategies can hold
+    simultaneous Long/Short positions on the same coin without interfering with
+    each other's margin, SL/TP, or PnL, while rolling up into one verified account ledger.
   - Order Types: MARKET, LIMIT, STOP_MARKET, STOP_LIMIT, TAKE_PROFIT, STOP_LOSS, TRAILING_STOP
-  - Flags: reduce_only, post_only, trigger_by (MARK | LAST), attached sl_price / tp_price
-  - Order Management: place, modify, cancel, cancel-all, reject tracking
-  - Realistic Execution Simulation:
-      * Market/Stop/Liquidation walks live L2 orderbook liquidity level-by-level
-        (real spread, depth-based VWAP fill, slippage bps, impact model beyond visible depth)
-      * Resting Limit Orders use a real queue-ahead & trade-depletion model (no instant
-        touch-fills; supports partial fills across multiple trades)
-  - Accurate Bybit Position Lifecycle:
-      * Scale-ins (weighted average entry), partial exits, full closes, seamless reversals
-      * Continuous Mark-Price Isolated & Cross Margin Liquidation
-      * Exact Per-Instrument Funding Payments (SQLite idempotency prevents double funding)
-      * Automatic Trade Journal recording on position close
+  - Realistic L2 Orderbook Liquidity Walk + Pre-Trade Slippage Cap (`max_slippage_bps`)
+  - Queue-Based Resting Limit Fills + Optional Limit Entry Timeout (`expire_ts_ms`)
+  - Exact Backtest Exit Parity:
+      * Stop-Loss & Take-Profit on live Mark Price
+      * +1.2R Breakeven move (`use_be_trail=1`)
+      * +1.8R Continuous 1.4x ATR Trailing Stop (`use_be_trail=1`)
+      * Optional Partial Profit Booking (`partial_tp_r`, `partial_tp_pct`)
+      * Max Hold Expiration (`max_hold_ts_ms`)
+      * Manual % Trailing Stop (`trail_callback_pct`)
+  - Isolated & Cross Margin Liquidation + Per-Sub-Position Idempotent Funding
   - Strict Staleness Guard: blocks execution when WS is disconnected or quotes/book are stale.
 """
 
-import math
 import sqlite3
 import threading
 import time
@@ -30,11 +31,9 @@ from bybit_paper.market_adapter import BybitMarketAdapter
 from bybit_paper.risk_math import (
     calc_fee,
     cross_account_risk,
-    fee_to_close,
     funding_payment,
     get_spec,
     initial_margin,
-    isolated_liquidation_price,
     realized_pnl_on_close,
     round_to_step,
     select_risk_tier,
@@ -56,9 +55,7 @@ class PaperExecutionEngine:
         self.ledger = ledger
         self.market = market
         self._exec_lock = threading.RLock()
-        self._last_funding_check_ms: Dict[str, int] = {}
         self._event_listeners: List[Any] = []
-        # Register for real-time Bybit WS events
         self.market.add_callback(self._on_market_event)
 
     def add_event_listener(self, cb):
@@ -93,17 +90,19 @@ class PaperExecutionEngine:
             taker_rate=acc["taker_fee_rate"],
         )
 
-        # Merge live risk fields into each position row
+        sub_map = risk.get("sub_positions") or {}
         enriched_positions = []
         for p in positions:
             sym = p["symbol"].upper()
-            pd = risk["positions"].get(sym) or {}
+            aid = str(p.get("algo_id") or "MANUAL")
+            pd = sub_map.get(f"{aid}:{sym}") or risk["positions"].get(sym) or {}
             mark = pd.get("mark_price", p["avg_entry_price"])
             upnl = pd.get("unrealized_pnl", 0.0)
             im = pd.get("initial_margin", 0.0)
             roi_pct = (upnl / im * 100.0) if im > 0 else 0.0
             enriched_positions.append({
                 **p,
+                "algo_id": aid,
                 "mark_price": round(mark, 6),
                 "position_value": round(pd.get("position_value", 0.0), 4),
                 "unrealized_pnl": round(upnl, 4),
@@ -155,15 +154,6 @@ class PaperExecutionEngine:
         qty: float,
         price_cap: Optional[float] = None,
     ) -> Tuple[float, float, float, float, float]:
-        """
-        Walks the live Bybit L2 orderbook to compute realistic fill quantity & VWAP price.
-        Returns: (filled_qty, vwap_price, slippage_bps, best_bid, best_ask)
-        - BUY walks `asks` ascending.
-        - SELL walks `bids` descending.
-        - If `price_cap` is provided (marketable limit), stops walking once price crosses `price_cap`.
-        - If `price_cap` is None (market order) and order exceeds visible L2 depth, fills residual
-          with progressive impact slippage (+15 bps per extra book-depth multiple).
-        """
         sym = symbol.upper()
         with self.market._lock:
             ob = self.market.books[sym]
@@ -196,11 +186,10 @@ class PaperExecutionEngine:
             cost += take * lvl_px
             rem -= take
 
-        # Market orders exceeding entire visible top-50 L2 depth incur conservative impact slippage
         if rem > 1e-12 and price_cap is None:
             last_lvl_px = levels[-1][0]
             depth_ratio = rem / max(total_vis_depth, 1e-9)
-            impact_pct = min(0.03, 0.0015 * (1.0 + depth_ratio))  # 15 bps base + proportional depth impact
+            impact_pct = min(0.03, 0.0015 * (1.0 + depth_ratio))
             impact_px = last_lvl_px * (1.0 + impact_pct) if side == "BUY" else last_lvl_px * (1.0 - impact_pct)
             impact_px = max(spec.tick_size, round_to_step(impact_px, spec.tick_size, mode="nearest"))
             filled += rem
@@ -217,7 +206,19 @@ class PaperExecutionEngine:
             slip_bps = max(0.0, ((ref_px - vwap) / ref_px) * 10000.0)
         return filled, vwap, round(slip_bps, 3), best_bid, best_ask
 
-    # --- Core Atomic Fill Settlement (Scale-in, Partial Exit, Full Close, Reversal) ---
+    def estimate_l2_slippage(self, symbol: str, side: str, qty: float) -> Dict[str, Any]:
+        """Pre-trade L2 sweep estimator used by RiskGuard and UI."""
+        s = "BUY" if side.upper() in ("BUY", "LONG") else "SELL"
+        filled, vwap, slip_bps, bb, ba = self._simulate_book_sweep(symbol.upper(), s, float(qty), price_cap=None)
+        return {
+            "filled_qty": filled,
+            "vwap_price": vwap,
+            "slippage_bps": slip_bps,
+            "best_bid": bb,
+            "best_ask": ba,
+        }
+
+    # --- Core Atomic Fill Settlement (Isolated by (account_id, algo_id, symbol)) ---
 
     def _apply_fill_tx(
         self,
@@ -232,12 +233,9 @@ class PaperExecutionEngine:
         best_ask: float = 0.0,
         exit_reason: str = "",
     ) -> Dict[str, Any]:
-        """
-        Executes a full or partial fill inside an open SQLite transaction.
-        Updates orders, executions, positions, accounts, ledger_entries, and journal_entries atomically.
-        """
         now = _now_ms()
         acct_id = self.ledger.account_id
+        algo_id = str(order.get("algo_id") or "MANUAL")
         sym = order["symbol"].upper()
         side = order["side"].upper()          # BUY | SELL
         pos_side_for_order = "LONG" if side == "BUY" else "SHORT"
@@ -251,8 +249,8 @@ class PaperExecutionEngine:
         notional = qty * px
 
         pos_row = c.execute(
-            "SELECT * FROM positions WHERE account_id = ? AND symbol = ?",
-            (acct_id, sym),
+            "SELECT * FROM positions WHERE account_id = ? AND algo_id = ? AND symbol = ?",
+            (acct_id, algo_id, sym),
         ).fetchone()
         pos = dict(pos_row) if pos_row else None
 
@@ -261,8 +259,9 @@ class PaperExecutionEngine:
         wb = float(acc["wallet_balance"])
         tot_rpnl = float(acc["total_realized_pnl"])
         tot_fees = float(acc["total_fees_paid"])
+        closed_trade_info: Optional[Dict[str, Any]] = None
 
-        # Case 1: No existing position -> OPEN new position
+        # Case 1: No existing sub-position -> OPEN new sub-position for this algo_id
         if pos is None or pos["qty"] <= 1e-12:
             lev = float(order["leverage"])
             mode = str(order["margin_mode"]).upper()
@@ -270,27 +269,40 @@ class PaperExecutionEngine:
             iso_m = im if mode == "ISOLATED" else 0.0
             wb = max(0.0, wb - eff_fee)
             tot_fees += eff_fee
+
+            init_sl_dist = float(order.get("init_sl_dist") or 0.0)
+            if init_sl_dist <= 0 and order.get("sl_price"):
+                init_sl_dist = abs(px - float(order["sl_price"]))
+
             c.execute(
                 """
                 INSERT OR REPLACE INTO positions (
-                    account_id, symbol, side, qty, avg_entry_price, leverage,
+                    account_id, algo_id, symbol, side, qty, avg_entry_price, leverage,
                     margin_mode, isolated_margin, realized_pnl, funding_pnl, fees_paid,
                     sl_price, tp_price, trail_callback_pct, trail_peak_price,
+                    init_sl_dist, entry_atr, use_be_trail, be_done, trail_active, trail_atr_mult,
+                    max_hold_ts_ms, partial_tp_r, partial_tp_pct, partial_tp_done,
                     strategy_key, entry_reason, open_ts_ms, updated_ts_ms
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0.0, 0.0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0.0, 0.0, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 1.4, ?, ?, ?, 0, ?, ?, ?, ?)
                 """,
                 (
-                    acct_id, sym, pos_side_for_order, qty, px, lev,
+                    acct_id, algo_id, sym, pos_side_for_order, qty, px, lev,
                     mode, round(iso_m, 8), round(eff_fee, 8),
                     order.get("sl_price"), order.get("tp_price"),
-                    order.get("trail_callback_pct"), px if order.get("trail_callback_pct") else None,
+                    order.get("trail_callback_pct"), px,
+                    round(init_sl_dist, 8),
+                    float(order.get("entry_atr") or 0.0),
+                    1 if order.get("use_be_trail") else 0,
+                    order.get("max_hold_ts_ms"),
+                    order.get("partial_tp_r"),
+                    float(order.get("partial_tp_pct") or 0.5),
                     order.get("strategy_key") or "MANUAL",
                     order.get("note") or "",
                     now, now,
                 ),
             )
 
-        # Case 2: Same direction -> SCALE IN (weighted average entry price)
+        # Case 2: Same direction -> SCALE IN
         elif pos["side"] == pos_side_for_order:
             new_qty = pos["qty"] + qty
             new_avg = weighted_avg_entry(pos["qty"], pos["avg_entry_price"], qty, px)
@@ -308,12 +320,12 @@ class PaperExecutionEngine:
                 UPDATE positions
                 SET qty = ?, avg_entry_price = ?, isolated_margin = ?, fees_paid = ?,
                     sl_price = ?, tp_price = ?, updated_ts_ms = ?
-                WHERE account_id = ? AND symbol = ?
+                WHERE account_id = ? AND algo_id = ? AND symbol = ?
                 """,
-                (round(new_qty, 8), round(new_avg, 8), round(new_iso, 8), round(new_fees, 8), sl_p, tp_p, now, acct_id, sym),
+                (round(new_qty, 8), round(new_avg, 8), round(new_iso, 8), round(new_fees, 8), sl_p, tp_p, now, acct_id, algo_id, sym),
             )
 
-        # Case 3: Opposite direction -> PARTIAL EXIT, FULL CLOSE, or POSITION REVERSAL
+        # Case 3: Opposite direction -> PARTIAL EXIT, FULL CLOSE, or REVERSAL
         else:
             existing_qty = float(pos["qty"])
             close_qty = min(existing_qty, qty)
@@ -324,7 +336,6 @@ class PaperExecutionEngine:
             close_fee = calc_fee(close_qty, px, fee_rate)
             rev_fee = calc_fee(reverse_qty, px, fee_rate) if reverse_qty > 1e-12 else 0.0
 
-            # Bybit Isolated Liquidation Cap: loss on liquidated isolated position cannot exceed its isolated margin
             if exec_type == "LIQUIDATION" and pos["margin_mode"] == "ISOLATED":
                 iso_cap = float(pos["isolated_margin"])
                 if (raw_rpnl - close_fee) < -iso_cap:
@@ -336,14 +347,20 @@ class PaperExecutionEngine:
             tot_rpnl += realized_pnl_total
             tot_fees += eff_fee
 
-            # Proportional fees & funding attributed to the closed slice for trade journal
             slice_open_fees = float(pos["fees_paid"]) * close_frac
             slice_funding = float(pos["funding_pnl"]) * close_frac
             slice_total_fees = slice_open_fees + close_fee
             slice_net = realized_pnl_total - slice_total_fees + slice_funding
 
-            # Record Trade Journal row on close (or partial close)
+            init_d = float(pos.get("init_sl_dist") or 0.0)
+            r_mult = None
+            if init_d > 1e-12:
+                s_dir = 1.0 if pos["side"] == "LONG" else -1.0
+                r_mult = round((s_dir * (px - float(pos["avg_entry_price"]))) / init_d, 3)
+
+            ex_lbl = exit_reason or (exec_type if exec_type == "LIQUIDATION" else order["order_type"])
             self.ledger.add_journal_entry_tx(c, {
+                "algo_id": algo_id,
                 "symbol": sym,
                 "side": pos["side"],
                 "strategy_key": pos.get("strategy_key") or order.get("strategy_key") or "MANUAL",
@@ -354,15 +371,30 @@ class PaperExecutionEngine:
                 "fees": round(slice_total_fees, 6),
                 "funding": round(slice_funding, 6),
                 "net_pnl": round(slice_net, 6),
+                "r_multiple": r_mult,
                 "entry_reason": pos.get("entry_reason") or "",
-                "exit_reason": exit_reason or (exec_type if exec_type == "LIQUIDATION" else order["order_type"]),
+                "exit_reason": ex_lbl,
                 "open_ts_ms": pos["open_ts_ms"],
                 "close_ts_ms": now,
             })
 
+            closed_trade_info = {
+                "algo_id": algo_id,
+                "symbol": sym,
+                "side": pos["side"],
+                "strategy_key": pos.get("strategy_key") or "MANUAL",
+                "qty": round(close_qty, 8),
+                "entry_price": float(pos["avg_entry_price"]),
+                "exit_price": px,
+                "net_pnl": round(slice_net, 6),
+                "r_multiple": r_mult,
+                "exit_reason": ex_lbl,
+                "partial": (existing_qty - close_qty) > 1e-12,
+                "ts_ms": now,
+            }
+
             rem_existing = existing_qty - close_qty
             if rem_existing > 1e-12:
-                # Partial close: reduce qty, isolated margin, accumulated fees/funding proportionally
                 rem_frac = rem_existing / existing_qty
                 new_iso = float(pos["isolated_margin"]) * rem_frac if pos["margin_mode"] == "ISOLATED" else 0.0
                 c.execute(
@@ -370,55 +402,61 @@ class PaperExecutionEngine:
                     UPDATE positions
                     SET qty = ?, isolated_margin = ?, realized_pnl = realized_pnl + ?,
                         fees_paid = ?, funding_pnl = ?, updated_ts_ms = ?
-                    WHERE account_id = ? AND symbol = ?
+                    WHERE account_id = ? AND algo_id = ? AND symbol = ?
                     """,
                     (
                         round(rem_existing, 8), round(new_iso, 8), round(realized_pnl_total, 8),
                         round(float(pos["fees_paid"]) * rem_frac, 8),
                         round(float(pos["funding_pnl"]) * rem_frac, 8),
-                        now, acct_id, sym,
+                        now, acct_id, algo_id, sym,
                     ),
                 )
             elif reverse_qty > 1e-12 and not order.get("reduce_only"):
-                # Full close + REVERSAL into opposite side with `reverse_qty`
                 lev = float(order["leverage"])
                 mode = str(order["margin_mode"]).upper()
                 new_im = initial_margin(reverse_qty, px, lev, pos_side_for_order, acc["taker_fee_rate"])
                 new_iso = new_im if mode == "ISOLATED" else 0.0
+                init_sl_dist = float(order.get("init_sl_dist") or 0.0)
+                if init_sl_dist <= 0 and order.get("sl_price"):
+                    init_sl_dist = abs(px - float(order["sl_price"]))
                 c.execute(
                     """
                     UPDATE positions
                     SET side = ?, qty = ?, avg_entry_price = ?, leverage = ?, margin_mode = ?,
                         isolated_margin = ?, realized_pnl = 0.0, funding_pnl = 0.0, fees_paid = ?,
                         sl_price = ?, tp_price = ?, trail_callback_pct = ?, trail_peak_price = ?,
+                        init_sl_dist = ?, entry_atr = ?, use_be_trail = ?, be_done = 0, trail_active = 0,
+                        max_hold_ts_ms = ?, partial_tp_r = ?, partial_tp_pct = ?, partial_tp_done = 0,
                         strategy_key = ?, entry_reason = ?, open_ts_ms = ?, updated_ts_ms = ?
-                    WHERE account_id = ? AND symbol = ?
+                    WHERE account_id = ? AND algo_id = ? AND symbol = ?
                     """,
                     (
                         pos_side_for_order, round(reverse_qty, 8), round(px, 8), lev, mode,
                         round(new_iso, 8), round(rev_fee, 8),
                         order.get("sl_price"), order.get("tp_price"),
-                        order.get("trail_callback_pct"), px if order.get("trail_callback_pct") else None,
+                        order.get("trail_callback_pct"), px,
+                        round(init_sl_dist, 8), float(order.get("entry_atr") or 0.0),
+                        1 if order.get("use_be_trail") else 0,
+                        order.get("max_hold_ts_ms"), order.get("partial_tp_r"),
+                        float(order.get("partial_tp_pct") or 0.5),
                         order.get("strategy_key") or "MANUAL",
                         order.get("note") or "Position reversal",
-                        now, now, acct_id, sym,
+                        now, now, acct_id, algo_id, sym,
                     ),
                 )
             else:
-                # Full close -> delete position & cancel orphaned reduce-only orders for this symbol
-                c.execute("DELETE FROM positions WHERE account_id = ? AND symbol = ?", (acct_id, sym))
+                c.execute("DELETE FROM positions WHERE account_id = ? AND algo_id = ? AND symbol = ?", (acct_id, algo_id, sym))
                 c.execute(
                     """
                     UPDATE orders
                     SET status = 'CANCELLED', reject_reason = 'Position closed', locked_margin = 0.0, updated_ts_ms = ?
-                    WHERE account_id = ? AND symbol = ? AND reduce_only = 1
+                    WHERE account_id = ? AND algo_id = ? AND symbol = ? AND reduce_only = 1
                       AND order_id != ?
                       AND status IN ('NEW', 'UNTRIGGERED', 'PARTIALLY_FILLED')
                     """,
-                    (now, acct_id, sym, order["order_id"]),
+                    (now, acct_id, algo_id, sym, order["order_id"]),
                 )
 
-        # Update account totals
         c.execute(
             """
             UPDATE accounts
@@ -428,18 +466,17 @@ class PaperExecutionEngine:
             (round(wb, 8), round(tot_rpnl, 8), round(tot_fees, 8), now, acct_id),
         )
 
-        # Insert execution record
         exec_id = f"ex_{uuid.uuid4().hex[:14]}"
         c.execute(
             """
             INSERT INTO executions (
-                exec_id, order_id, account_id, symbol, side, exec_type, liquidity,
+                exec_id, order_id, account_id, algo_id, symbol, side, exec_type, liquidity,
                 qty, price, notional, fee, fee_rate, realized_pnl, slippage_bps,
                 best_bid, best_ask, strategy_key, ts_ms
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                exec_id, order["order_id"], acct_id, sym, side, exec_type, liquidity,
+                exec_id, order["order_id"], acct_id, algo_id, sym, side, exec_type, liquidity,
                 round(qty, 8), round(px, 8), round(notional, 8),
                 round(eff_fee, 8), fee_rate, round(realized_pnl_total, 8),
                 round(slippage_bps, 4), round(best_bid, 8), round(best_ask, 8),
@@ -447,7 +484,6 @@ class PaperExecutionEngine:
             ),
         )
 
-        # Double-entry ledger audit rows (reconcile strictly to wallet_balance!)
         wb_after_rpnl = float(acc["wallet_balance"]) + realized_pnl_total
         if abs(realized_pnl_total) > 1e-12:
             self.ledger._insert_ledger_tx(
@@ -457,9 +493,10 @@ class PaperExecutionEngine:
                 balance_after=max(0.0, wb_after_rpnl),
                 symbol=sym,
                 ref_id=exec_id,
-                note=f"{exec_type} {side} {qty} {sym} @ {px:.4f}",
+                note=f"{exec_type} {side} {qty} {sym} @ {px:.4f} [{algo_id}]",
                 idempotency_key=f"rpnl:{exec_id}",
                 ts_ms=now,
+                algo_id=algo_id,
             )
         if eff_fee > 1e-12:
             self.ledger._insert_ledger_tx(
@@ -469,12 +506,12 @@ class PaperExecutionEngine:
                 balance_after=wb,
                 symbol=sym,
                 ref_id=exec_id,
-                note=f"{liquidity} fee ({fee_rate*100:.4f}%) on {qty} {sym} @ {px:.4f}",
+                note=f"{liquidity} fee ({fee_rate*100:.4f}%) on {qty} {sym} @ {px:.4f} [{algo_id}]",
                 idempotency_key=f"fee:{exec_id}",
                 ts_ms=now,
+                algo_id=algo_id,
             )
 
-        # Update order fill state
         prev_filled = float(order.get("filled_qty") or 0.0)
         prev_avg = float(order.get("avg_fill_price") or 0.0)
         new_filled = prev_filled + qty
@@ -500,6 +537,7 @@ class PaperExecutionEngine:
         return {
             "exec_id": exec_id,
             "order_id": order["order_id"],
+            "algo_id": algo_id,
             "symbol": sym,
             "side": side,
             "exec_type": exec_type,
@@ -510,6 +548,7 @@ class PaperExecutionEngine:
             "realized_pnl": round(realized_pnl_total, 6),
             "slippage_bps": slippage_bps,
             "order_status": new_status,
+            "closed_trade": closed_trade_info,
             "ts_ms": now,
         }
 
@@ -523,42 +562,50 @@ class PaperExecutionEngine:
             c.execute(
                 """
                 INSERT INTO orders (
-                    order_id, client_order_id, account_id, symbol, side, order_type,
+                    order_id, client_order_id, account_id, algo_id, signal_id, symbol, side, order_type,
                     qty, filled_qty, remaining_qty, price, trigger_price, trigger_by,
                     avg_fill_price, leverage, margin_mode, reduce_only, post_only,
                     sl_price, tp_price, trail_callback_pct, trail_peak_price,
+                    init_sl_dist, entry_atr, use_be_trail, max_hold_ts_ms,
+                    partial_tp_r, partial_tp_pct, max_slippage_bps, expire_ts_ms,
                     queue_ahead, locked_margin, status, reject_reason, strategy_key,
                     note, created_ts_ms, updated_ts_ms
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'REJECTED', ?, ?, ?, ?, ?)
+                ) VALUES (?,?,?,?,?,?,?,?,?,0,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,'REJECTED',?,?,?,?,?)
                 """,
                 (
                     order["order_id"], order.get("client_order_id"), self.ledger.account_id,
+                    order.get("algo_id", "MANUAL"), order.get("signal_id", ""),
                     order["symbol"], order["side"], order["order_type"],
                     order["qty"], order["qty"], order.get("price"), order.get("trigger_price"),
                     order.get("trigger_by", "MARK"), order["leverage"], order["margin_mode"],
                     1 if order.get("reduce_only") else 0, 1 if order.get("post_only") else 0,
                     order.get("sl_price"), order.get("tp_price"),
                     order.get("trail_callback_pct"), order.get("trail_peak_price"),
+                    order.get("init_sl_dist", 0.0), order.get("entry_atr", 0.0),
+                    1 if order.get("use_be_trail") else 0, order.get("max_hold_ts_ms"),
+                    order.get("partial_tp_r"), order.get("partial_tp_pct", 0.5),
+                    order.get("max_slippage_bps"), order.get("expire_ts_ms"),
                     reason, order.get("strategy_key") or "MANUAL", order.get("note") or "",
                     now, now,
                 ),
             )
+        self._notify("order_rejected", order)
         return order
 
     # --- Public Order Management API ---
 
     def place_order(self, req: Dict[str, Any]) -> Dict[str, Any]:
-        """Places a simulated Bybit order with full validation, staleness guard & realistic execution."""
         with self._exec_lock:
             now = _now_ms()
             sym = str(req.get("symbol") or "BTCUSDT").upper()
+            algo_id = str(req.get("algo_id") or "MANUAL")
             self.market.ensure_symbol(sym)
             spec = get_spec(sym, self.market.specs)
 
             side = str(req.get("side") or "BUY").upper()
-            if side in ("LONG",):
+            if side == "LONG":
                 side = "BUY"
-            elif side in ("SHORT",):
+            elif side == "SHORT":
                 side = "SELL"
             order_type = str(req.get("order_type") or "MARKET").upper()
             margin_mode = str(req.get("margin_mode") or "ISOLATED").upper()
@@ -583,11 +630,15 @@ class PaperExecutionEngine:
             reduce_only = bool(req.get("reduce_only", False))
             post_only = bool(req.get("post_only", False))
             leverage = max(1.0, min(float(req.get("leverage") or 10.0), spec.max_leverage))
+            max_slip_bps = float(req["max_slippage_bps"]) if req.get("max_slippage_bps") not in (None, "", 0, "0") else None
+            expire_ts_ms = int(req["expire_ts_ms"]) if req.get("expire_ts_ms") not in (None, "", 0, "0") else None
 
             order = {
                 "order_id": f"ord_{uuid.uuid4().hex[:14]}",
                 "client_order_id": req.get("client_order_id"),
                 "account_id": self.ledger.account_id,
+                "algo_id": algo_id,
+                "signal_id": str(req.get("signal_id") or ""),
                 "symbol": sym,
                 "side": side,
                 "order_type": order_type,
@@ -606,6 +657,14 @@ class PaperExecutionEngine:
                 "tp_price": tp_price,
                 "trail_callback_pct": trail_pct,
                 "trail_peak_price": None,
+                "init_sl_dist": float(req.get("init_sl_dist") or 0.0),
+                "entry_atr": float(req.get("entry_atr") or 0.0),
+                "use_be_trail": 1 if req.get("use_be_trail") else 0,
+                "max_hold_ts_ms": int(req["max_hold_ts_ms"]) if req.get("max_hold_ts_ms") else None,
+                "partial_tp_r": float(req["partial_tp_r"]) if req.get("partial_tp_r") not in (None, "", 0, "0") else None,
+                "partial_tp_pct": float(req.get("partial_tp_pct") or 0.5),
+                "max_slippage_bps": max_slip_bps,
+                "expire_ts_ms": expire_ts_ms,
                 "queue_ahead": 0.0,
                 "locked_margin": 0.0,
                 "status": "NEW",
@@ -616,7 +675,6 @@ class PaperExecutionEngine:
                 "updated_ts_ms": now,
             }
 
-            # 1. Basic parameter validation
             if side not in ("BUY", "SELL"):
                 return self._persist_rejected_order(order, f"Invalid side: {side}")
             if order_type not in VALID_ORDER_TYPES:
@@ -632,7 +690,6 @@ class PaperExecutionEngine:
             if order_type == "TRAILING_STOP" and (trail_pct is None or trail_pct <= 0 or trail_pct >= 50):
                 return self._persist_rejected_order(order, "TRAILING_STOP requires trail_callback_pct between 0.05 and 50.")
 
-            # 2. Strict live market freshness guard (NEVER silently execute on stale/disconnected data!)
             fresh, f_reason = self.market.is_market_fresh(sym, require_book=True)
             if not fresh:
                 return self._persist_rejected_order(order, f"Blocked by stale-data guard: {f_reason}")
@@ -645,18 +702,16 @@ class PaperExecutionEngine:
                 mark_px = tk.mark_price or tk.last_price
                 last_px = tk.last_price or mark_px
 
-            # 3. Reduce-Only validation
-            pos = self.ledger.get_position(sym)
+            pos = self.ledger.get_position(sym, algo_id=algo_id)
             pos_side_for_order = "LONG" if side == "BUY" else "SHORT"
             if reduce_only:
                 if not pos or pos["qty"] <= 1e-12 or pos["side"] == pos_side_for_order:
-                    return self._persist_rejected_order(order, f"Reduce-Only rejected: no opposite open position in {sym}.")
+                    return self._persist_rejected_order(order, f"Reduce-Only rejected: no opposite open position in {sym} [{algo_id}].")
                 if qty > pos["qty"]:
                     qty = round_to_step(pos["qty"], spec.qty_step, mode="down")
                     order["qty"] = qty
                     order["remaining_qty"] = qty
 
-            # 4. Post-Only validation
             if post_only:
                 if order_type != "LIMIT":
                     return self._persist_rejected_order(order, "Post-Only flag is only valid for LIMIT orders.")
@@ -666,10 +721,8 @@ class PaperExecutionEngine:
                         f"Post-Only rejected: {side} limit {price} would cross BBO (bid={best_bid}, ask={best_ask}).",
                     )
 
-            # 5. Risk-tier leverage check & Available Margin check
             est_px = price if price else (best_ask if side == "BUY" else best_bid)
             existing_same_notional = (pos["qty"] * pos["avg_entry_price"]) if (pos and pos["side"] == pos_side_for_order) else 0.0
-            # Effective additional opening qty (subtracting any opposite position being closed)
             closing_qty = min(pos["qty"], qty) if (pos and pos["side"] != pos_side_for_order) else 0.0
             opening_qty = max(0.0, qty - closing_qty)
 
@@ -692,7 +745,6 @@ class PaperExecutionEngine:
                         f"Insufficient available margin: need {req_margin + est_fee:.2f} USDT, available {acct_snap['available_balance']:.2f} USDT.",
                     )
 
-            # 6. Persist & Execute by Order Type
             is_conditional = order_type in ("STOP_MARKET", "STOP_LIMIT", "TAKE_PROFIT", "STOP_LOSS", "TRAILING_STOP")
             if is_conditional:
                 order["status"] = "UNTRIGGERED"
@@ -707,26 +759,32 @@ class PaperExecutionEngine:
                 filled_qty, vwap_px, slip_bps, bb, ba = self._simulate_book_sweep(sym, side, qty, price_cap=None)
                 if filled_qty <= 0 or vwap_px <= 0:
                     return self._persist_rejected_order(order, f"Zero orderbook liquidity available for {sym}.")
+                if max_slip_bps is not None and not reduce_only and slip_bps > max_slip_bps:
+                    return self._persist_rejected_order(
+                        order,
+                        f"Slippage cap exceeded: simulated L2 slippage {slip_bps:.2f} bps > max {max_slip_bps:.2f} bps.",
+                    )
                 self._insert_order(order)
                 with self.ledger.transaction() as c:
                     exec_res = self._apply_fill_tx(
                         c, order, filled_qty, vwap_px, liquidity="TAKER",
                         exec_type="TRADE", slippage_bps=slip_bps, best_bid=bb, best_ask=ba,
-                        exit_reason="MARKET",
+                        exit_reason=str(req.get("exit_reason") or "MARKET"),
                     )
                 self._snapshot_equity_now(force=True)
                 final_order = self.ledger.get_order(order["order_id"]) or order
                 final_order["execution"] = exec_res
                 self._notify("order_filled", final_order)
+                if exec_res.get("closed_trade"):
+                    self._notify("position_closed", exec_res["closed_trade"])
                 return final_order
 
-            # LIMIT Order: Check if immediately marketable vs. resting in queue
+            # LIMIT Order
             marketable = (side == "BUY" and price >= best_ask) or (side == "SELL" and price <= best_bid)
             if marketable:
                 filled_qty, vwap_px, slip_bps, bb, ba = self._simulate_book_sweep(sym, side, qty, price_cap=price)
-                rem_after = max(0.0, qty - filled_qty)
                 order["locked_margin"] = round(req_margin, 6) if not reduce_only else 0.0
-                order["queue_ahead"] = 0.0  # If remainder rests, we are at top of book
+                order["queue_ahead"] = 0.0
                 self._insert_order(order)
                 exec_res = None
                 if filled_qty > 1e-10:
@@ -734,16 +792,17 @@ class PaperExecutionEngine:
                         exec_res = self._apply_fill_tx(
                             c, order, filled_qty, vwap_px, liquidity="TAKER",
                             exec_type="TRADE", slippage_bps=slip_bps, best_bid=bb, best_ask=ba,
-                            exit_reason="LIMIT_TAKER",
+                            exit_reason=str(req.get("exit_reason") or "LIMIT_TAKER"),
                         )
                     self._snapshot_equity_now(force=True)
                 final_order = self.ledger.get_order(order["order_id"]) or order
                 if exec_res:
                     final_order["execution"] = exec_res
                 self._notify("order_updated", final_order)
+                if exec_res and exec_res.get("closed_trade"):
+                    self._notify("position_closed", exec_res["closed_trade"])
                 return final_order
             else:
-                # Resting LIMIT Order: initialize realistic queue_ahead from live L2 depth at exact limit price
                 with self.market._lock:
                     q_ahead = self.market.books[sym].size_at_price(side, price, tol=spec.tick_size * 0.25)
                 order["queue_ahead"] = round(q_ahead, 8)
@@ -758,16 +817,19 @@ class PaperExecutionEngine:
             c.execute(
                 """
                 INSERT INTO orders (
-                    order_id, client_order_id, account_id, symbol, side, order_type,
+                    order_id, client_order_id, account_id, algo_id, signal_id, symbol, side, order_type,
                     qty, filled_qty, remaining_qty, price, trigger_price, trigger_by,
                     avg_fill_price, leverage, margin_mode, reduce_only, post_only,
                     sl_price, tp_price, trail_callback_pct, trail_peak_price,
+                    init_sl_dist, entry_atr, use_be_trail, max_hold_ts_ms,
+                    partial_tp_r, partial_tp_pct, max_slippage_bps, expire_ts_ms,
                     queue_ahead, locked_margin, status, reject_reason, strategy_key,
                     note, created_ts_ms, updated_ts_ms
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 (
                     o["order_id"], o.get("client_order_id"), self.ledger.account_id,
+                    o.get("algo_id", "MANUAL"), o.get("signal_id", ""),
                     o["symbol"], o["side"], o["order_type"],
                     o["qty"], o["filled_qty"], o["remaining_qty"], o.get("price"),
                     o.get("trigger_price"), o.get("trigger_by", "MARK"),
@@ -775,6 +837,10 @@ class PaperExecutionEngine:
                     o["reduce_only"], o["post_only"],
                     o.get("sl_price"), o.get("tp_price"),
                     o.get("trail_callback_pct"), o.get("trail_peak_price"),
+                    o.get("init_sl_dist", 0.0), o.get("entry_atr", 0.0),
+                    1 if o.get("use_be_trail") else 0, o.get("max_hold_ts_ms"),
+                    o.get("partial_tp_r"), o.get("partial_tp_pct", 0.5),
+                    o.get("max_slippage_bps"), o.get("expire_ts_ms"),
                     o["queue_ahead"], o["locked_margin"], o["status"],
                     o["reject_reason"], o["strategy_key"], o["note"],
                     o["created_ts_ms"], o["updated_ts_ms"],
@@ -802,7 +868,6 @@ class PaperExecutionEngine:
                 raise ValueError(f"New qty ({new_qty}) must exceed already filled qty ({o['filled_qty']}).")
             new_rem = round(new_qty - float(o["filled_qty"]), 8)
 
-            # Price change resets queue priority to back of book at new price (realistic exchange rule!)
             new_queue = o["queue_ahead"]
             if new_price != o["price"] and new_price is not None and o["order_type"] == "LIMIT":
                 with self.market._lock:
@@ -825,7 +890,7 @@ class PaperExecutionEngine:
             self._notify("order_updated", updated)
             return updated
 
-    def cancel_order(self, order_id: str) -> Dict[str, Any]:
+    def cancel_order(self, order_id: str, reason: str = "") -> Dict[str, Any]:
         with self._exec_lock:
             o = self.ledger.get_order(order_id)
             if not o:
@@ -834,33 +899,28 @@ class PaperExecutionEngine:
                 raise ValueError(f"Order {order_id} is already {o['status']}.")
             with self.ledger.transaction() as c:
                 c.execute(
-                    "UPDATE orders SET status = 'CANCELLED', locked_margin = 0.0, updated_ts_ms = ? WHERE order_id = ?",
-                    (_now_ms(), order_id),
+                    "UPDATE orders SET status = 'CANCELLED', reject_reason = ?, locked_margin = 0.0, updated_ts_ms = ? WHERE order_id = ?",
+                    (reason or o.get("reject_reason") or "", _now_ms(), order_id),
                 )
             res = self.ledger.get_order(order_id)
             self._notify("order_cancelled", res)
             return res
 
-    def cancel_all_orders(self, symbol: Optional[str] = None) -> int:
+    def cancel_all_orders(self, symbol: Optional[str] = None, algo_id: Optional[str] = None, only_entry_orders: bool = False) -> int:
         with self._exec_lock:
             now = _now_ms()
+            q = "UPDATE orders SET status = 'CANCELLED', locked_margin = 0.0, updated_ts_ms = ? WHERE account_id = ? AND status IN ('NEW', 'UNTRIGGERED', 'PARTIALLY_FILLED')"
+            vals: List[Any] = [now, self.ledger.account_id]
+            if symbol:
+                q += " AND symbol = ?"
+                vals.append(symbol.upper())
+            if algo_id is not None:
+                q += " AND algo_id = ?"
+                vals.append(str(algo_id))
+            if only_entry_orders:
+                q += " AND reduce_only = 0"
             with self.ledger.transaction() as c:
-                if symbol:
-                    cur = c.execute(
-                        """
-                        UPDATE orders SET status = 'CANCELLED', locked_margin = 0.0, updated_ts_ms = ?
-                        WHERE account_id = ? AND symbol = ? AND status IN ('NEW', 'UNTRIGGERED', 'PARTIALLY_FILLED')
-                        """,
-                        (now, self.ledger.account_id, symbol.upper()),
-                    )
-                else:
-                    cur = c.execute(
-                        """
-                        UPDATE orders SET status = 'CANCELLED', locked_margin = 0.0, updated_ts_ms = ?
-                        WHERE account_id = ? AND status IN ('NEW', 'UNTRIGGERED', 'PARTIALLY_FILLED')
-                        """,
-                        (now, self.ledger.account_id),
-                    )
+                cur = c.execute(q, vals)
                 return cur.rowcount
 
     def update_position_tpsl(
@@ -869,32 +929,34 @@ class PaperExecutionEngine:
         sl_price: Optional[float] = None,
         tp_price: Optional[float] = None,
         trail_callback_pct: Optional[float] = None,
+        algo_id: str = "MANUAL",
     ) -> Dict[str, Any]:
         with self._exec_lock:
             sym = symbol.upper()
-            pos = self.ledger.get_position(sym)
+            aid = str(algo_id or "MANUAL")
+            pos = self.ledger.get_position(sym, algo_id=aid)
             if not pos:
-                raise ValueError(f"No open position for {sym}.")
+                raise ValueError(f"No open position for {sym} [{aid}].")
             mark = self.market.get_mark_prices().get(sym, pos["avg_entry_price"])
-            peak = mark if trail_callback_pct else None
+            peak = mark if trail_callback_pct else pos.get("trail_peak_price")
             with self.ledger.transaction() as c:
                 c.execute(
                     """
                     UPDATE positions
                     SET sl_price = ?, tp_price = ?, trail_callback_pct = ?, trail_peak_price = ?, updated_ts_ms = ?
-                    WHERE account_id = ? AND symbol = ?
+                    WHERE account_id = ? AND algo_id = ? AND symbol = ?
                     """,
-                    (sl_price, tp_price, trail_callback_pct, peak, _now_ms(), self.ledger.account_id, sym),
+                    (sl_price, tp_price, trail_callback_pct, peak, _now_ms(), self.ledger.account_id, aid, sym),
                 )
-            return self.ledger.get_position(sym)
+            return self.ledger.get_position(sym, algo_id=aid)
 
-    def adjust_isolated_margin(self, symbol: str, delta_usdt: float) -> Dict[str, Any]:
-        """Add or remove extra Isolated Margin on an open position (shifts liquidation price accurately)."""
+    def adjust_isolated_margin(self, symbol: str, delta_usdt: float, algo_id: str = "MANUAL") -> Dict[str, Any]:
         with self._exec_lock:
             sym = symbol.upper()
-            pos = self.ledger.get_position(sym)
+            aid = str(algo_id or "MANUAL")
+            pos = self.ledger.get_position(sym, algo_id=aid)
             if not pos or pos["margin_mode"] != "ISOLATED":
-                raise ValueError(f"No open ISOLATED position for {sym}.")
+                raise ValueError(f"No open ISOLATED position for {sym} [{aid}].")
             delta = float(delta_usdt)
             snap = self.get_account_summary()
             acc = self.ledger.get_account()
@@ -906,19 +968,28 @@ class PaperExecutionEngine:
                 raise ValueError(f"Cannot reduce isolated margin below minimum required IM ({base_min:.2f} USDT).")
             with self.ledger.transaction() as c:
                 c.execute(
-                    "UPDATE positions SET isolated_margin = ?, updated_ts_ms = ? WHERE account_id = ? AND symbol = ?",
-                    (round(new_iso, 8), _now_ms(), self.ledger.account_id, sym),
+                    "UPDATE positions SET isolated_margin = ?, updated_ts_ms = ? WHERE account_id = ? AND algo_id = ? AND symbol = ?",
+                    (round(new_iso, 8), _now_ms(), self.ledger.account_id, aid, sym),
                 )
-            return self.ledger.get_position(sym)
+            return self.ledger.get_position(sym, algo_id=aid)
 
-    def close_position_market(self, symbol: str, qty: Optional[float] = None, note: str = "Manual Market Close") -> Dict[str, Any]:
+    def close_position_market(
+        self,
+        symbol: str,
+        qty: Optional[float] = None,
+        note: str = "Manual Market Close",
+        algo_id: str = "MANUAL",
+        exit_reason: str = "MARKET",
+    ) -> Dict[str, Any]:
         sym = symbol.upper()
-        pos = self.ledger.get_position(sym)
+        aid = str(algo_id or "MANUAL")
+        pos = self.ledger.get_position(sym, algo_id=aid)
         if not pos or pos["qty"] <= 0:
-            raise ValueError(f"No open position for {sym}.")
+            raise ValueError(f"No open position for {sym} [{aid}].")
         close_side = "SELL" if pos["side"] == "LONG" else "BUY"
         close_qty = float(qty) if (qty and qty > 0) else float(pos["qty"])
         return self.place_order({
+            "algo_id": aid,
             "symbol": sym,
             "side": close_side,
             "order_type": "MARKET",
@@ -928,9 +999,10 @@ class PaperExecutionEngine:
             "reduce_only": True,
             "strategy_key": pos.get("strategy_key") or "MANUAL",
             "note": note,
+            "exit_reason": exit_reason,
         })
 
-    # --- Real-Time Event Processing (Queue Limit Fills, Stops, TP/SL, Funding, Liquidation) ---
+    # --- Real-Time Event Processing ---
 
     def _on_market_event(self, ev_type: str, symbol: str, payload: Dict[str, Any]):
         if ev_type == "trade":
@@ -941,7 +1013,6 @@ class PaperExecutionEngine:
             self.process_ticker_event(symbol, payload)
 
     def process_trade_event(self, symbol: str, trade: Dict[str, Any]):
-        """Queue-based resting limit fills + LAST-price conditional triggers."""
         sym = symbol.upper()
         fresh, _ = self.market.is_market_fresh(sym, require_book=True)
         if not fresh:
@@ -970,18 +1041,16 @@ class PaperExecutionEngine:
 
                     if o["side"] == "BUY":
                         if t_px < lp - spec.tick_size * 0.25:
-                            # Market traded strictly THROUGH our bid -> fills available size (realistic crossing)
                             fill_qty = min(rem, max(t_sz, rem * 0.5))
                             q_ahead = 0.0
                         elif abs(t_px - lp) <= spec.tick_size * 0.25 and t_side == "SELL":
-                            # Aggressive sell hitting our bid level -> deplete queue first!
                             if q_ahead >= t_sz:
                                 q_ahead -= t_sz
                             else:
                                 excess = t_sz - q_ahead
                                 q_ahead = 0.0
                                 fill_qty = min(rem, excess)
-                    else:  # SELL limit
+                    else:
                         if t_px > lp + spec.tick_size * 0.25:
                             fill_qty = min(rem, max(t_sz, rem * 0.5))
                             q_ahead = 0.0
@@ -1000,11 +1069,16 @@ class PaperExecutionEngine:
                     if fill_qty > 1e-10:
                         with self.ledger.transaction() as c:
                             c.execute("UPDATE orders SET queue_ahead = ? WHERE order_id = ?", (round(q_ahead, 8), o["order_id"]))
-                            self._apply_fill_tx(
+                            exec_res = self._apply_fill_tx(
                                 c, o, fill_qty, lp, liquidity="MAKER", exec_type="TRADE",
                                 slippage_bps=0.0, best_bid=bb, best_ask=ba, exit_reason="LIMIT_MAKER",
                             )
                         self._snapshot_equity_now(force=True)
+                        updated_o = self.ledger.get_order(o["order_id"]) or o
+                        updated_o["execution"] = exec_res
+                        self._notify("order_filled" if exec_res["order_status"] == "FILLED" else "order_partial_fill", updated_o)
+                        if exec_res.get("closed_trade"):
+                            self._notify("position_closed", exec_res["closed_trade"])
                     elif abs(q_ahead - float(o["queue_ahead"])) > 1e-12:
                         with self.ledger.transaction() as c:
                             c.execute("UPDATE orders SET queue_ahead = ?, updated_ts_ms = ? WHERE order_id = ?", (round(q_ahead, 8), _now_ms(), o["order_id"]))
@@ -1013,7 +1087,6 @@ class PaperExecutionEngine:
                     self._check_conditional_order(o, t_px)
 
     def process_book_event(self, symbol: str, _book_ev: Dict[str, Any]):
-        """Conservatively updates resting limit queue_ahead if visible book liquidity shrinks."""
         sym = symbol.upper()
         fresh, _ = self.market.is_market_fresh(sym, require_book=True)
         if not fresh:
@@ -1032,15 +1105,11 @@ class PaperExecutionEngine:
                 cur_lvl = ob.size_at_price(o["side"], float(o["price"]), tol=spec.tick_size * 0.25)
                 qa = float(o["queue_ahead"])
                 if cur_lvl < qa:
-                    # Conservative pro-rata reduction (assume half of cancellations happened ahead of us)
-                    new_qa = max(0.0, cur_lvl + 0.5 * (qa - cur_lvl))
-                    if cur_lvl == 0:
-                        new_qa = min(qa, 0.0)
+                    new_qa = 0.0 if cur_lvl == 0 else max(0.0, cur_lvl + 0.5 * (qa - cur_lvl))
                     with self.ledger.transaction() as c:
                         c.execute("UPDATE orders SET queue_ahead = ? WHERE order_id = ?", (round(new_qa, 8), o["order_id"]))
 
     def process_ticker_event(self, symbol: str, ticker: Dict[str, Any]):
-        """Evaluates Mark-Price Liquidations, Funding Payments, Position TP/SL/Trail, and Conditional Orders."""
         sym = symbol.upper()
         fresh, _ = self.market.is_market_fresh(sym, require_book=False)
         if not fresh:
@@ -1050,28 +1119,57 @@ class PaperExecutionEngine:
             return
 
         with self._exec_lock:
-            # 1. Funding Settlement (per-instrument interval, exact timestamp idempotency)
+            # 1. Funding Settlement (per-instrument interval, exact timestamp idempotency per sub-position)
             next_ft = int(ticker.get("next_funding_time_ms") or 0)
             f_rate = float(ticker.get("funding_rate") or 0.0)
             now = _now_ms()
             if next_ft > 0 and now >= next_ft:
                 self.process_funding_event(sym, funding_ts_ms=next_ft, funding_rate=f_rate, mark_price=mark_px)
 
-            # 2. Check Isolated & Cross Liquidation on live Mark Price
+            # 2. Isolated & Cross Liquidation across all sub-positions
             self._check_liquidations()
 
-            # 3. Check Attached Position SL / TP / Trailing Stop
-            pos = self.ledger.get_position(sym)
-            if pos and pos["qty"] > 1e-12:
-                self._check_position_tpsl_trail(pos, mark_px)
+            # 3. Check Attached SL / TP / +1.2R BE / +1.8R ATR Trail / Partial TP / Max Hold on EVERY sub-position
+            for pos in self.ledger.get_positions_for_symbol(sym):
+                if pos["qty"] > 1e-12:
+                    self._check_position_tpsl_trail(pos, mark_px)
 
-            # 4. Check MARK-triggered conditional orders
+            # 4. Check MARK-triggered conditional orders + Limit timeouts
             for o in self.ledger.get_open_orders(sym):
+                if o.get("expire_ts_ms") and now >= int(o["expire_ts_ms"]) and o["order_type"] == "LIMIT":
+                    try:
+                        self.cancel_order(o["order_id"], reason="Limit entry timeout expired")
+                    except Exception:
+                        pass
+                    continue
                 if o["status"] == "UNTRIGGERED" and o.get("trigger_by", "MARK") == "MARK":
                     self._check_conditional_order(o, mark_px)
 
-            # 5. Periodic equity curve snapshot (every 30s)
+            # 5. Periodic equity curve snapshot
             self._snapshot_equity_now(force=False)
+
+    def check_housekeeping_expirations(self):
+        """Called every few seconds by AlgoManager daemon to enforce timeouts & max-hold exits."""
+        now = _now_ms()
+        with self._exec_lock:
+            for o in self.ledger.get_open_orders():
+                if o.get("expire_ts_ms") and now >= int(o["expire_ts_ms"]) and o["order_type"] == "LIMIT":
+                    try:
+                        self.cancel_order(o["order_id"], reason="Limit entry timeout expired")
+                    except Exception:
+                        pass
+            for pos in self.ledger.get_positions():
+                if pos.get("max_hold_ts_ms") and now >= int(pos["max_hold_ts_ms"]):
+                    sym = pos["symbol"]
+                    fresh, _ = self.market.is_market_fresh(sym, require_book=True)
+                    if fresh:
+                        try:
+                            self.close_position_market(
+                                sym, algo_id=pos["algo_id"],
+                                note="Max hold duration reached", exit_reason="TIME_MAX_HOLD",
+                            )
+                        except Exception:
+                            pass
 
     def _check_conditional_order(self, o: Dict[str, Any], ref_px: float):
         ot = o["order_type"]
@@ -1082,25 +1180,21 @@ class PaperExecutionEngine:
         if ot == "TRAILING_STOP":
             cb_pct = float(o.get("trail_callback_pct") or 0.0) / 100.0
             peak = float(o.get("trail_peak_price") or ref_px)
-            if side == "SELL":  # Closing a LONG -> track highest price
+            if side == "SELL":
                 if ref_px > peak:
                     peak = ref_px
                     with self.ledger.transaction() as c:
                         c.execute("UPDATE orders SET trail_peak_price = ?, updated_ts_ms = ? WHERE order_id = ?", (peak, _now_ms(), o["order_id"]))
-                stop_lvl = peak * (1.0 - cb_pct)
-                triggered = ref_px <= stop_lvl
-            else:  # BUY closing a SHORT -> track lowest price
+                triggered = ref_px <= peak * (1.0 - cb_pct)
+            else:
                 if ref_px < peak:
                     peak = ref_px
                     with self.ledger.transaction() as c:
                         c.execute("UPDATE orders SET trail_peak_price = ?, updated_ts_ms = ? WHERE order_id = ?", (peak, _now_ms(), o["order_id"]))
-                stop_lvl = peak * (1.0 + cb_pct)
-                triggered = ref_px >= stop_lvl
+                triggered = ref_px >= peak * (1.0 + cb_pct)
         elif ot in ("STOP_MARKET", "STOP_LIMIT", "STOP_LOSS"):
-            # Stop BUY triggers on upward break >= trig; Stop SELL triggers on downward break <= trig
             triggered = (ref_px >= trig) if side == "BUY" else (ref_px <= trig)
         elif ot == "TAKE_PROFIT":
-            # Take-Profit SELL (for LONG) triggers >= trig; Take-Profit BUY (for SHORT) triggers <= trig
             triggered = (ref_px >= trig) if side == "SELL" else (ref_px <= trig)
 
         if not triggered:
@@ -1112,7 +1206,6 @@ class PaperExecutionEngine:
             return
 
         if ot == "STOP_LIMIT":
-            # Converts into active resting LIMIT order
             spec = get_spec(sym, self.market.specs)
             with self.market._lock:
                 qa = self.market.books[sym].size_at_price(side, float(o["price"]), tol=spec.tick_size * 0.25)
@@ -1122,57 +1215,151 @@ class PaperExecutionEngine:
                     (round(qa, 8), _now_ms(), o["order_id"]),
                 )
         else:
-            # Market execution via L2 orderbook sweep
             filled_qty, vwap_px, slip_bps, bb, ba = self._simulate_book_sweep(sym, side, float(o["remaining_qty"]), price_cap=None)
             if filled_qty <= 0 or vwap_px <= 0:
                 return
             with self.ledger.transaction() as c:
-                self._apply_fill_tx(
+                exec_res = self._apply_fill_tx(
                     c, o, filled_qty, vwap_px, liquidity="TAKER", exec_type="TRADE",
                     slippage_bps=slip_bps, best_bid=bb, best_ask=ba, exit_reason=ot,
                 )
             self._snapshot_equity_now(force=True)
+            if exec_res.get("closed_trade"):
+                self._notify("position_closed", exec_res["closed_trade"])
 
     def _check_position_tpsl_trail(self, pos: Dict[str, Any], mark_px: float):
         sym = pos["symbol"]
+        aid = str(pos.get("algo_id") or "MANUAL")
         side = pos["side"]
+        s_dir = 1.0 if side == "LONG" else -1.0
+        ent = float(pos["avg_entry_price"])
         sl = pos.get("sl_price")
         tp = pos.get("tp_price")
         cb = pos.get("trail_callback_pct")
-        reason = None
+        init_dist = float(pos.get("init_sl_dist") or 0.0)
+        entry_atr = float(pos.get("entry_atr") or 0.0)
+        use_be_trail = bool(pos.get("use_be_trail"))
+        be_done = bool(pos.get("be_done"))
+        tr_active = bool(pos.get("trail_active"))
+        tr_mult = float(pos.get("trail_atr_mult") or 1.4)
+        now = _now_ms()
 
+        # 1. Conservative Exit Priority: SL first -> TP -> Max Hold
+        reason = None
         if sl is not None and float(sl) > 0:
             if (side == "LONG" and mark_px <= float(sl)) or (side == "SHORT" and mark_px >= float(sl)):
-                reason = "STOP_LOSS"
+                reason = "TRAIL/BE" if (be_done or tr_active) else "STOP_LOSS"
         if reason is None and tp is not None and float(tp) > 0:
             if (side == "LONG" and mark_px >= float(tp)) or (side == "SHORT" and mark_px <= float(tp)):
                 reason = "TAKE_PROFIT"
-        if reason is None and cb is not None and float(cb) > 0:
-            peak = float(pos.get("trail_peak_price") or mark_px)
-            cb_frac = float(cb) / 100.0
-            if side == "LONG":
-                if mark_px > peak:
-                    peak = mark_px
-                    with self.ledger.transaction() as c:
-                        c.execute("UPDATE positions SET trail_peak_price = ? WHERE account_id = ? AND symbol = ?", (peak, self.ledger.account_id, sym))
-                if mark_px <= peak * (1.0 - cb_frac):
-                    reason = "TRAILING_STOP"
-            else:
-                if mark_px < peak:
-                    peak = mark_px
-                    with self.ledger.transaction() as c:
-                        c.execute("UPDATE positions SET trail_peak_price = ? WHERE account_id = ? AND symbol = ?", (peak, self.ledger.account_id, sym))
-                if mark_px >= peak * (1.0 + cb_frac):
-                    reason = "TRAILING_STOP"
+        if reason is None and pos.get("max_hold_ts_ms") and now >= int(pos["max_hold_ts_ms"]):
+            reason = "TIME_MAX_HOLD"
 
         if reason:
             fresh, _ = self.market.is_market_fresh(sym, require_book=True)
             if not fresh:
                 return
-            self.close_position_market(sym, note=f"Auto {reason} triggered at Mark {mark_px:.4f}")
+            self.close_position_market(
+                sym, algo_id=aid,
+                note=f"Auto {reason} triggered at Mark {mark_px:.4f}",
+                exit_reason=reason,
+            )
+            return
+
+        # 2. Optional Partial Profit Booking (e.g. close 50% at +1.5R)
+        fav = s_dir * (mark_px - ent)
+        ptp_r = pos.get("partial_tp_r")
+        if ptp_r is not None and float(ptp_r) > 0 and not pos.get("partial_tp_done") and init_dist > 0:
+            if fav >= float(ptp_r) * init_dist:
+                fresh, _ = self.market.is_market_fresh(sym, require_book=True)
+                if fresh:
+                    spec = get_spec(sym, self.market.specs)
+                    p_pct = max(0.1, min(0.9, float(pos.get("partial_tp_pct") or 0.5)))
+                    p_qty = round_to_step(float(pos["qty"]) * p_pct, spec.qty_step, mode="down")
+                    rem_after = float(pos["qty"]) - p_qty
+                    if p_qty >= spec.min_order_qty and rem_after >= spec.min_order_qty:
+                        with self.ledger.transaction() as c:
+                            c.execute(
+                                "UPDATE positions SET partial_tp_done = 1, updated_ts_ms = ? WHERE account_id = ? AND algo_id = ? AND symbol = ?",
+                                (now, self.ledger.account_id, aid, sym),
+                            )
+                        self.close_position_market(
+                            sym, qty=p_qty, algo_id=aid,
+                            note=f"Partial TP ({int(p_pct*100)}%) at +{ptp_r}R (Mark {mark_px:.4f})",
+                            exit_reason="PARTIAL_TP",
+                        )
+                        self._notify("partial_tp", {"algo_id": aid, "symbol": sym, "qty": p_qty, "mark_px": mark_px, "r_target": ptp_r})
+
+        # 3. Exact Backtest +1.2R Breakeven & +1.8R ATR Trailing Stop Parity
+        if use_be_trail and init_dist > 0:
+            acc = self.ledger.get_account()
+            fee_rt = float(acc["taker_fee_rate"]) * 2.0
+            spec = get_spec(sym, self.market.specs)
+            cur_sl = float(sl) if sl is not None else (ent - s_dir * init_dist)
+            peak = float(pos.get("trail_peak_price") or ent)
+            peak_changed = False
+            if (side == "LONG" and mark_px > peak) or (side == "SHORT" and mark_px < peak):
+                peak = mark_px
+                peak_changed = True
+
+            new_sl = cur_sl
+            new_be = be_done
+            new_tr = tr_active
+
+            if not new_be and fav >= 1.2 * init_dist:
+                be_px = round_to_step(ent * (1.0 + s_dir * max(fee_rt * 1.15, 0.0005)), spec.tick_size, mode="nearest")
+                if (side == "LONG" and be_px > new_sl) or (side == "SHORT" and be_px < new_sl):
+                    new_sl = be_px
+                new_be = True
+                self._notify("be_moved", {"algo_id": aid, "symbol": sym, "new_sl": new_sl, "mark_px": mark_px})
+
+            if entry_atr > 0 and fav >= 1.8 * init_dist:
+                if not new_tr:
+                    new_tr = True
+                    self._notify("trail_activated", {"algo_id": aid, "symbol": sym, "peak": peak, "mark_px": mark_px})
+                cand_sl = round_to_step(peak - s_dir * tr_mult * entry_atr, spec.tick_size, mode="nearest")
+                if (side == "LONG" and cand_sl > new_sl) or (side == "SHORT" and cand_sl < new_sl):
+                    new_sl = cand_sl
+
+            if (new_sl != cur_sl) or (new_be != be_done) or (new_tr != tr_active) or peak_changed:
+                with self.ledger.transaction() as c:
+                    c.execute(
+                        """
+                        UPDATE positions
+                        SET sl_price = ?, be_done = ?, trail_active = ?, trail_peak_price = ?, updated_ts_ms = ?
+                        WHERE account_id = ? AND algo_id = ? AND symbol = ?
+                        """,
+                        (new_sl, 1 if new_be else 0, 1 if new_tr else 0, peak, now, self.ledger.account_id, aid, sym),
+                    )
+            return
+
+        # 4. Manual Percentage Trailing Stop (when `trail_callback_pct` is set)
+        if cb is not None and float(cb) > 0:
+            peak = float(pos.get("trail_peak_price") or mark_px)
+            cb_frac = float(cb) / 100.0
+            hit_tr = False
+            if side == "LONG":
+                if mark_px > peak:
+                    peak = mark_px
+                    with self.ledger.transaction() as c:
+                        c.execute("UPDATE positions SET trail_peak_price = ? WHERE account_id = ? AND algo_id = ? AND symbol = ?", (peak, self.ledger.account_id, aid, sym))
+                hit_tr = mark_px <= peak * (1.0 - cb_frac)
+            else:
+                if mark_px < peak:
+                    peak = mark_px
+                    with self.ledger.transaction() as c:
+                        c.execute("UPDATE positions SET trail_peak_price = ? WHERE account_id = ? AND algo_id = ? AND symbol = ?", (peak, self.ledger.account_id, aid, sym))
+                hit_tr = mark_px >= peak * (1.0 + cb_frac)
+            if hit_tr:
+                fresh, _ = self.market.is_market_fresh(sym, require_book=True)
+                if fresh:
+                    self.close_position_market(
+                        sym, algo_id=aid,
+                        note=f"Auto TRAILING_STOP triggered at Mark {mark_px:.4f}",
+                        exit_reason="TRAILING_STOP",
+                    )
 
     def _check_liquidations(self):
-        """Checks Isolated (per-position) & Cross (Account MMR >= 100%) Liquidations on live Mark Prices."""
         positions = self.ledger.get_positions()
         if not positions:
             return
@@ -1187,10 +1374,12 @@ class PaperExecutionEngine:
             taker_rate=acc["taker_fee_rate"],
         )
 
+        sub_map = risk.get("sub_positions") or {}
         to_liquidate: List[Tuple[Dict[str, Any], str]] = []
         for p in positions:
             sym = p["symbol"].upper()
-            pd = risk["positions"].get(sym)
+            aid = str(p.get("algo_id") or "MANUAL")
+            pd = sub_map.get(f"{aid}:{sym}")
             if not pd:
                 continue
             if p["margin_mode"] == "ISOLATED" and pd["is_liquidated"]:
@@ -1200,6 +1389,7 @@ class PaperExecutionEngine:
 
         for pos, liq_reason in to_liquidate:
             sym = pos["symbol"].upper()
+            aid = str(pos.get("algo_id") or "MANUAL")
             close_side = "SELL" if pos["side"] == "LONG" else "BUY"
             qty = float(pos["qty"])
             filled_qty, vwap_px, slip_bps, bb, ba = self._simulate_book_sweep(sym, close_side, qty, price_cap=None)
@@ -1208,6 +1398,8 @@ class PaperExecutionEngine:
                 "order_id": f"liq_{uuid.uuid4().hex[:14]}",
                 "client_order_id": None,
                 "account_id": self.ledger.account_id,
+                "algo_id": aid,
+                "signal_id": "",
                 "symbol": sym,
                 "side": close_side,
                 "order_type": "MARKET",
@@ -1226,6 +1418,14 @@ class PaperExecutionEngine:
                 "tp_price": None,
                 "trail_callback_pct": None,
                 "trail_peak_price": None,
+                "init_sl_dist": 0.0,
+                "entry_atr": 0.0,
+                "use_be_trail": 0,
+                "max_hold_ts_ms": None,
+                "partial_tp_r": None,
+                "partial_tp_pct": 0.5,
+                "max_slippage_bps": None,
+                "expire_ts_ms": None,
                 "queue_ahead": 0.0,
                 "locked_margin": 0.0,
                 "status": "NEW",
@@ -1237,111 +1437,115 @@ class PaperExecutionEngine:
             }
             self._insert_order(liq_order)
             with self.ledger.transaction() as c:
-                self._apply_fill_tx(
+                exec_res = self._apply_fill_tx(
                     c, liq_order, qty, exec_px, liquidity="TAKER",
                     exec_type="LIQUIDATION", slippage_bps=slip_bps,
                     best_bid=bb, best_ask=ba, exit_reason=liq_reason,
                 )
             self._snapshot_equity_now(force=True)
-            self._notify("liquidation", {"symbol": sym, "reason": liq_reason, "exec_px": exec_px})
+            self._notify("liquidation", {"algo_id": aid, "symbol": sym, "reason": liq_reason, "exec_px": exec_px})
+            if exec_res.get("closed_trade"):
+                self._notify("position_closed", exec_res["closed_trade"])
 
     def process_funding_event(self, symbol: str, funding_ts_ms: int, funding_rate: float, mark_price: float) -> Optional[Dict[str, Any]]:
         """
-        Applies exact Bybit USDT Perpetual Funding Payment to an open position.
-        Idempotent via SQLite UNIQUE(account_id, symbol, funding_ts_ms) — impossible to double-charge!
+        Applies exact Bybit USDT Perpetual Funding Payment to every open sub-position on `symbol`.
+        Idempotent via SQLite UNIQUE(account_id, algo_id, symbol, funding_ts_ms).
         """
         sym = symbol.upper()
         with self._exec_lock:
-            pos = self.ledger.get_position(sym)
-            if not pos or pos["qty"] <= 1e-12:
+            positions = self.ledger.get_positions_for_symbol(sym)
+            if not positions:
                 return None
 
             spec = get_spec(sym, self.market.specs)
             interval_ms = max(60_000, int(spec.funding_interval_min) * 60_000)
-            # Align funding_ts_ms cleanly to instrument's funding interval boundary
             aligned_ts = (int(funding_ts_ms) // interval_ms) * interval_ms
             if aligned_ts <= 0:
                 aligned_ts = int(funding_ts_ms)
 
-            payment = funding_payment(pos["side"], pos["qty"], mark_price, funding_rate)
-            now = _now_ms()
+            applied = []
+            for pos in positions:
+                if pos["qty"] <= 1e-12:
+                    continue
+                aid = str(pos.get("algo_id") or "MANUAL")
+                payment = funding_payment(pos["side"], pos["qty"], mark_price, funding_rate)
+                now = _now_ms()
 
-            with self.ledger.transaction() as c:
-                # Check uniqueness inside transaction first
-                exists = c.execute(
-                    "SELECT 1 FROM funding_payments WHERE account_id = ? AND symbol = ? AND funding_ts_ms = ?",
-                    (self.ledger.account_id, sym, aligned_ts),
-                ).fetchone()
-                if exists:
-                    return None
+                with self.ledger.transaction() as c:
+                    exists = c.execute(
+                        "SELECT 1 FROM funding_payments WHERE account_id = ? AND algo_id = ? AND symbol = ? AND funding_ts_ms = ?",
+                        (self.ledger.account_id, aid, sym, aligned_ts),
+                    ).fetchone()
+                    if exists:
+                        continue
 
-                acc = dict(c.execute("SELECT * FROM accounts WHERE account_id = ?", (self.ledger.account_id,)).fetchone())
-                wb = float(acc["wallet_balance"])
-                new_wb = max(0.0, wb + payment)
-                rec = float(acc["total_funding_received"]) + (payment if payment > 0 else 0.0)
-                paid = float(acc["total_funding_paid"]) + (abs(payment) if payment < 0 else 0.0)
+                    acc = dict(c.execute("SELECT * FROM accounts WHERE account_id = ?", (self.ledger.account_id,)).fetchone())
+                    wb = float(acc["wallet_balance"])
+                    new_wb = max(0.0, wb + payment)
+                    rec = float(acc["total_funding_received"]) + (payment if payment > 0 else 0.0)
+                    paid = float(acc["total_funding_paid"]) + (abs(payment) if payment < 0 else 0.0)
 
-                # If paying funding in Isolated mode and wallet free balance is tight, deduct from isolated_margin (Bybit rule)
-                new_iso = float(pos["isolated_margin"])
-                if payment < 0 and pos["margin_mode"] == "ISOLATED":
-                    # Check if free wallet balance covers funding; if not, shift shortfall from isolated margin
-                    free_wb = wb - new_iso
-                    if free_wb < abs(payment):
-                        shortfall = abs(payment) - max(0.0, free_wb)
-                        new_iso = max(0.0, new_iso - shortfall)
+                    new_iso = float(pos["isolated_margin"])
+                    if payment < 0 and pos["margin_mode"] == "ISOLATED":
+                        free_wb = wb - new_iso
+                        if free_wb < abs(payment):
+                            shortfall = abs(payment) - max(0.0, free_wb)
+                            new_iso = max(0.0, new_iso - shortfall)
 
-                c.execute(
-                    """
-                    INSERT INTO funding_payments (
-                        account_id, symbol, side, qty, mark_price, funding_rate,
-                        payment_usd, funding_ts_ms, created_ts_ms
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        self.ledger.account_id, sym, pos["side"], pos["qty"],
-                        round(mark_price, 6), funding_rate, round(payment, 8), aligned_ts, now,
-                    ),
-                )
-                c.execute(
-                    """
-                    UPDATE positions
-                    SET funding_pnl = funding_pnl + ?, isolated_margin = ?, updated_ts_ms = ?
-                    WHERE account_id = ? AND symbol = ?
-                    """,
-                    (round(payment, 8), round(new_iso, 8), now, self.ledger.account_id, sym),
-                )
-                c.execute(
-                    """
-                    UPDATE accounts
-                    SET wallet_balance = ?, total_funding_received = ?, total_funding_paid = ?, updated_ts_ms = ?
-                    WHERE account_id = ?
-                    """,
-                    (round(new_wb, 8), round(rec, 8), round(paid, 8), now, self.ledger.account_id),
-                )
-                self.ledger._insert_ledger_tx(
-                    c,
-                    kind="FUNDING_RECEIVED" if payment >= 0 else "FUNDING_PAID",
-                    amount=payment,
-                    balance_after=new_wb,
-                    symbol=sym,
-                    ref_id=f"fund:{sym}:{aligned_ts}",
-                    note=f"Funding ({funding_rate*100:+.4f}% / {spec.funding_interval_min//60}h) on {pos['side']} {pos['qty']} {sym} @ Mark {mark_price:.2f}",
-                    idempotency_key=f"fund:{self.ledger.account_id}:{sym}:{aligned_ts}",
-                    ts_ms=now,
-                )
+                    c.execute(
+                        """
+                        INSERT INTO funding_payments (
+                            account_id, algo_id, symbol, side, qty, mark_price, funding_rate,
+                            payment_usd, funding_ts_ms, created_ts_ms
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            self.ledger.account_id, aid, sym, pos["side"], pos["qty"],
+                            round(mark_price, 6), funding_rate, round(payment, 8), aligned_ts, now,
+                        ),
+                    )
+                    c.execute(
+                        """
+                        UPDATE positions
+                        SET funding_pnl = funding_pnl + ?, isolated_margin = ?, updated_ts_ms = ?
+                        WHERE account_id = ? AND algo_id = ? AND symbol = ?
+                        """,
+                        (round(payment, 8), round(new_iso, 8), now, self.ledger.account_id, aid, sym),
+                    )
+                    c.execute(
+                        """
+                        UPDATE accounts
+                        SET wallet_balance = ?, total_funding_received = ?, total_funding_paid = ?, updated_ts_ms = ?
+                        WHERE account_id = ?
+                        """,
+                        (round(new_wb, 8), round(rec, 8), round(paid, 8), now, self.ledger.account_id),
+                    )
+                    self.ledger._insert_ledger_tx(
+                        c,
+                        kind="FUNDING_RECEIVED" if payment >= 0 else "FUNDING_PAID",
+                        amount=payment,
+                        balance_after=new_wb,
+                        symbol=sym,
+                        ref_id=f"fund:{aid}:{sym}:{aligned_ts}",
+                        note=f"Funding ({funding_rate*100:+.4f}% / {spec.funding_interval_min//60}h) on {pos['side']} {pos['qty']} {sym} [{aid}]",
+                        idempotency_key=f"fund:{self.ledger.account_id}:{aid}:{sym}:{aligned_ts}",
+                        ts_ms=now,
+                        algo_id=aid,
+                    )
+                res = {
+                    "algo_id": aid, "symbol": sym, "side": pos["side"],
+                    "qty": pos["qty"], "mark_price": mark_price,
+                    "funding_rate": funding_rate, "payment_usd": round(payment, 6),
+                    "funding_ts_ms": aligned_ts,
+                }
+                applied.append(res)
+                self._notify("funding", res)
 
-            self._snapshot_equity_now(force=True)
-            res = {
-                "symbol": sym,
-                "side": pos["side"],
-                "qty": pos["qty"],
-                "mark_price": mark_price,
-                "funding_rate": funding_rate,
-                "payment_usd": round(payment, 6),
-                "funding_ts_ms": aligned_ts,
-            }
-            self._notify("funding", res)
-            return res
+            if applied:
+                self._snapshot_equity_now(force=True)
+                return applied[0]
+            return None
 
     def _snapshot_equity_now(self, force: bool = False):
         try:

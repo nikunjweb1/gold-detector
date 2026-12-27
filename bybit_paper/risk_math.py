@@ -275,9 +275,12 @@ def cross_account_risk(
     total_im = 0.0
     total_mm = 0.0
     pos_details: Dict[str, Dict[str, Any]] = {}
+    sub_details: Dict[str, Dict[str, Any]] = {}
 
     for p in positions:
         sym = p["symbol"].upper()
+        algo_id = str(p.get("algo_id") or "MANUAL")
+        sub_key = f"{algo_id}:{sym}"
         qty = abs(float(p["qty"]))
         if qty <= 0:
             continue
@@ -300,32 +303,35 @@ def cross_account_risk(
         if mode == "ISOLATED":
             base_im = pv / lev
             iso_m = float(p.get("isolated_margin") or im)
-            # Extra margin beyond base_im + fee_to_close
             ftc = fee_to_close(qty, entry, lev, side, taker_rate)
             extra_m = iso_m - (base_im + ftc)
             liq_px = isolated_liquidation_price(side, qty, entry, lev, spec, extra_margin=extra_m, taker_rate=taker_rate)
             iso_locked_margin += iso_m
             is_liq = (mark <= liq_px) if side == "LONG" else (mark >= liq_px)
-            pos_details[sym] = {
-                "symbol": sym, "side": side, "qty": qty, "margin_mode": mode,
+            detail = {
+                "algo_id": algo_id, "symbol": sym, "side": side, "qty": qty, "margin_mode": mode,
                 "mark_price": mark, "unrealized_pnl": upnl, "position_value": pv,
                 "initial_margin": im, "maintenance_margin": mm, "isolated_margin": iso_m,
                 "mmr": tier.mmr, "mm_deduction": tier.mm_deduction,
                 "liq_price": round(liq_px, spec.price_scale + 1),
                 "is_liquidated": bool(is_liq),
             }
+            sub_details[sub_key] = detail
+            pos_details[sym] = detail
         else:
             cross_upnl += upnl
             cross_im += im
             cross_mm += mm
-            pos_details[sym] = {
-                "symbol": sym, "side": side, "qty": qty, "margin_mode": "CROSS",
+            detail = {
+                "algo_id": algo_id, "symbol": sym, "side": side, "qty": qty, "margin_mode": "CROSS",
                 "mark_price": mark, "unrealized_pnl": upnl, "position_value": pv,
                 "initial_margin": im, "maintenance_margin": mm,
                 "mmr": tier.mmr, "mm_deduction": tier.mm_deduction,
                 "liq_price": 0.0,
                 "is_liquidated": False,
             }
+            sub_details[sub_key] = detail
+            pos_details[sym] = detail
 
     cross_wallet = wb - iso_locked_margin
     cross_margin_balance = cross_wallet + cross_upnl
@@ -350,21 +356,16 @@ def cross_account_risk(
     #   => side_i * q_i * (LP - mark_i) = cross_mm - cross_margin_balance
     #   => LP = mark_i + (cross_mm - cross_margin_balance) / (side_i * q_i)
     # Refined to include fee-to-close sensitivity on LP (exact linear solve):
-    for sym, pd in pos_details.items():
+    for sub_key, pd in sub_details.items():
         if pd["margin_mode"] == "CROSS":
+            sym = pd["symbol"]
             q = pd["qty"]
             s = 1.0 if pd["side"] == "LONG" else -1.0
             mark = pd["mark_price"]
             spec = get_spec(sym, spec_registry)
-            # Cushion available before cross MMR hits 100%
             cushion = cross_margin_balance - cross_mm
-            # Exact step accounting for maintenance margin rate + taker close fee on price move
-            # When price moves against position by dP: equity falls by q*dP while MM changes slightly
             denom = q * (1.0 - s * pd["mmr"]) if s == 1.0 else q * (1.0 + pd["mmr"])
-            if denom <= 0:
-                lp = 0.0
-            else:
-                lp = mark - s * (cushion / denom)
+            lp = 0.0 if denom <= 0 else (mark - s * (cushion / denom))
             pd["liq_price"] = round(max(0.0, lp), spec.price_scale + 1)
             pd["is_liquidated"] = cross_liquidated
 
@@ -383,6 +384,7 @@ def cross_account_risk(
         "margin_ratio_pct": round(cross_mmr_pct, 4),
         "cross_liquidated": cross_liquidated,
         "positions": pos_details,
+        "sub_positions": sub_details,
     }
 
 
