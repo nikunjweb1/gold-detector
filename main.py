@@ -22,9 +22,11 @@ from live_vault import LIVE_VAULT
 from options.paper_engine import PAPER_ENGINE
 from options.scanner import run_market_fetch
 from orderflow.router import inject_orderflow_nav, router as orderflow_router
+from bybit_paper.router import router as bybit_paper_router
 
 app = FastAPI(title="Gold Detector v7 — Modular Arbitrage Platform")
 app.include_router(orderflow_router)
+app.include_router(bybit_paper_router)
 TEMPLATES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
 
 
