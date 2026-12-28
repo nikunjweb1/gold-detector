@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Order Flow Autonomous Discovery &amp; Backtest Studio v4 — Gold Detector</title>
+<title>Order Flow True-Tick Backtest &amp; Discovery Studio v11 — Gold Detector</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 <style>
@@ -14,20 +14,24 @@ body{margin:0;background:var(--bg);color:var(--txt);font:13px/1.45 Inter,system-
 .nav a{color:var(--mut);text-decoration:none;padding:6px 12px;border-radius:7px;font-weight:600;font-size:12px}
 .nav a:hover{background:#1e293b;color:#fff}
 .nav a.act{background:#2563eb;color:#fff}
-.wrap{max-width:1480px;margin:0 auto;padding:14px 16px 40px}
+.wrap{max-width:1520px;margin:0 auto;padding:14px 16px 40px}
 .card{background:var(--card);border:1px solid var(--bdr);border-radius:10px;padding:14px;margin-bottom:14px}
-.row{display:flex;gap:10px;flex-wrap:wrap;align-items:end}
-.fld{display:flex;flex-direction:column;gap:4px;min-width:92px}
-.fld label{font-size:11px;color:var(--mut);font-weight:600}
-input,select{background:var(--bg);color:var(--txt);border:1px solid var(--bdr);border-radius:6px;padding:7px 9px;font-size:12px}
-.btn{padding:8px 14px;border:none;border-radius:6px;font-weight:700;cursor:pointer;font-size:12px}
+.row{display:flex;gap:9px;flex-wrap:wrap;align-items:end}
+.fld{display:flex;flex-direction:column;gap:3px;min-width:84px}
+.fld label{font-size:10.5px;color:var(--mut);font-weight:600}
+input,select{background:var(--bg);color:var(--txt);border:1px solid var(--bdr);border-radius:6px;padding:6px 8px;font-size:12px}
+.btn{padding:7px 12px;border:none;border-radius:6px;font-weight:700;cursor:pointer;font-size:12px}
 .btn-p{background:var(--blu);color:#04101d}
 .btn-g{background:var(--grn);color:#031b12}
 .btn-r{background:#7f1d1d;color:#fecaca}
 .btn-s{background:#23314c;color:#e2e8f0}
+.btn-a{background:var(--amb);color:#0b0f19}
 .btn:disabled{opacity:.5;cursor:not-allowed}
 .guide{font-size:12px;color:#a5b4fc;background:#171f36;border-left:3px solid var(--blu);padding:7px 10px;border-radius:4px;margin:6px 0 10px}
+.warn-strip{display:none;font-size:12px;color:#fde68a;background:rgba(245,158,11,.14);border:1px solid var(--amb);padding:6px 11px;border-radius:6px;margin-top:8px}
 .err-box{display:none;font-size:12px;color:#fecaca;background:rgba(239,68,68,.15);border:1px solid var(--red);padding:8px 12px;border-radius:6px;margin-top:8px}
+.vault-bar{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:9px;padding-top:9px;border-top:1px dashed var(--bdr);font-size:11.5px;color:var(--mut)}
+.lim-bar{font-size:11px;color:#94a3b8;background:#0e1422;border:1px solid #1d263b;border-radius:6px;padding:7px 11px;margin-top:8px;line-height:1.5}
 body.pro-mode .guide{display:none}
 .pill{display:inline-block;padding:2px 8px;border-radius:99px;font-size:11px;font-weight:700}
 .p-green{background:rgba(16,185,129,.16);color:var(--grn)}
@@ -36,15 +40,15 @@ body.pro-mode .guide{display:none}
 .p-blue{background:rgba(56,189,248,.16);color:var(--blu)}
 .p-muted{background:#1e293b;color:var(--mut)}
 table{width:100%;border-collapse:collapse;font-size:12px}
-th,td{padding:8px 9px;border-bottom:1px solid var(--bdr);text-align:right;white-space:nowrap}
+th,td{padding:7px 8px;border-bottom:1px solid var(--bdr);text-align:right;white-space:nowrap}
 th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}
-th{color:var(--mut);font-size:11px;text-transform:uppercase}
+th{color:var(--mut);font-size:10.5px;text-transform:uppercase}
 tbody tr.click{cursor:pointer}
 tbody tr.click:hover{background:#192236}
 tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
 .grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
 .grid2{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
-@media(max-width:1000px){.grid4,.grid2{grid-template-columns:1fr}}
+@media(max-width:1040px){.grid4,.grid2{grid-template-columns:1fr}}
 .kcard{background:var(--card2);border:1px solid var(--bdr);border-radius:8px;padding:12px}
 .kcard h4{margin:0 0 8px;font-size:12px;color:var(--blu);text-transform:uppercase;letter-spacing:.4px}
 .kv{display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px dashed #253049}
@@ -55,10 +59,13 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
 .bar-bg{height:8px;background:#2a1820;border-radius:99px;overflow:hidden;margin-top:6px}
 .bar-fg{height:100%;background:var(--grn)}
 .prog{height:6px;background:#1e293b;border-radius:99px;overflow:hidden;margin-top:6px;display:none}
-.prog div{height:100%;background:var(--blu);width:0%;transition:.3s}
+.prog div{height:100%;background:var(--blu);width:0%;transition:.25s}
 .ch{position:relative;height:260px}
 .ch-sm{position:relative;height:190px}
 .port-box{display:none;background:linear-gradient(90deg,#112620,#121c2d);border:1px solid var(--grn);border-radius:8px;padding:11px 14px;margin-top:10px}
+.modal-bg{display:none;position:fixed;inset:0;background:rgba(0,0,0,.74);z-index:80;align-items:center;justify-content:center;padding:14px}
+.modal-bg.open{display:flex}
+.modal{background:var(--card);border:1px solid var(--bdr);border-radius:10px;padding:16px;width:100%;max-width:860px;max-height:90vh;overflow-y:auto}
 </style>
 </head>
 <body>
@@ -72,24 +79,21 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
     <a href="/orderflow" class="act">6. Order Flow Backtest</a>
     <a href="/bybit-paper">7. Bybit Paper Trading</a>
   </div>
-  <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#cbd5e1;cursor:pointer">
-    <input type="checkbox" id="beginnerToggle" checked> Beginner Guide Mode
-  </label>
+  <div style="display:flex;align-items:center;gap:12px">
+    <span class="pill p-green">SINGLE UNIFIED ENGINE • TRUE BYBIT TICK DATA</span>
+    <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#cbd5e1;cursor:pointer">
+      <input type="checkbox" id="beginnerToggle" checked> Beginner Guide
+    </label>
+  </div>
 </div>
 
 <div class="wrap">
+  <!-- UNIFIED CONTROL BAR + DATA VAULT TOOLS -->
   <div class="card">
     <div class="row">
       <div class="fld">
-        <label>Symbol</label>
+        <label>Symbol (Bybit Perp)</label>
         <select id="sym"><option>BTCUSDT</option><option>ETHUSDT</option><option>SOLUSDT</option><option>XRPUSDT</option><option>BNBUSDT</option><option>DOGEUSDT</option><option>SUIUSDT</option><option>ADAUSDT</option><option>AVAXUSDT</option><option>LINKUSDT</option></select>
-      </div>
-      <div class="fld">
-        <label>Data Engine<span class="q" title="Fast 1m uses Binance Futures 1m klines with exact Taker Buy/Sell volume (1-2 years in ~20s). Tick Footprint uses Bybit raw trades (up to 90d).">?</span></label>
-        <select id="src">
-          <option value="fast_1m" selected>Fast 1m Delta (1–2 Yr)</option>
-          <option value="tick">Tick Footprint (Exact • 5TB Vault)</option>
-        </select>
       </div>
       <div class="fld">
         <label>Lookback</label>
@@ -98,44 +102,60 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
           <option value="60">60 Days</option>
           <option value="180">6 Months</option>
           <option value="365" selected>1 Year (365d)</option>
-          <option value="730">2 Years (730d)</option>
         </select>
       </div>
       <div class="fld">
-        <label>Execution TF</label>
+        <label>Timeframe</label>
         <select id="tf">
+          <option value="5">5m</option>
           <option value="15">15m</option>
           <option value="30">30m</option>
           <option value="60" selected>1H (60m)</option>
           <option value="120">2H (120m)</option>
           <option value="240">4H (240m)</option>
-          <option value="5">5m</option>
         </select>
       </div>
       <div class="fld">
         <label>Capital</label>
-        <input id="cap" type="number" value="100000" style="width:100px">
+        <input id="cap" type="number" value="100000" style="width:94px">
       </div>
       <div class="fld">
         <label>Currency</label>
         <select id="curr"><option value="USD">USDT ($)</option><option value="INR">INR (₹ @85)</option></select>
       </div>
       <div class="fld">
-        <label>Risk / Trade %</label>
-        <input id="risk" type="number" step="0.1" value="1.0" style="width:78px">
+        <label>Risk %</label>
+        <input id="risk" type="number" step="0.1" value="1.0" style="width:66px">
       </div>
       <div class="fld">
         <label>Max Lev</label>
-        <select id="lev"><option value="1">1x</option><option value="2" selected>2x</option><option value="3">3x</option></select>
+        <select id="lev"><option value="1">1x</option><option value="2" selected>2x</option><option value="3">3x</option><option value="5">5x</option></select>
       </div>
       <div class="fld">
-        <label>Fees (RT)</label>
+        <label>Bybit VIP 0 Fee (RT)<span class="q" title="Bybit VIP 0 Perp: 0.020% Maker / 0.055% Taker. Market Entry + Market Exit = 0.110% before spread & slippage.">?</span></label>
         <select id="fee">
-          <option value="0.00075" selected>Maker Entry (0.075%)</option>
-          <option value="0.0004">Maker Both (0.04%)</option>
-          <option value="0.0013">Taker + Slip (0.13%)</option>
-          <option value="0">Zero Fees (0%)</option>
+          <option value="0.0011" selected>Taker Both (0.110%)</option>
+          <option value="0.0013">Taker Stress (0.130%)</option>
+          <option value="0.00075">Maker Entry (0.075%)</option>
+          <option value="0.0004">Maker Both (0.040%)</option>
         </select>
+      </div>
+      <div class="fld">
+        <label>Latency (ms)<span class="q" title="Reaction delay after signal candle close before Market fill grabs the next real trade tick.">?</span></label>
+        <select id="lat">
+          <option value="0">0 ms</option>
+          <option value="100">100 ms</option>
+          <option value="250" selected>250 ms</option>
+          <option value="500">500 ms</option>
+        </select>
+      </div>
+      <div class="fld">
+        <label>Spread (bps)<span class="q" title="Adversarial half-spread/impact penalty per market fill (0 = ideal mid). Leave blank for coin-tier default (1 bps BTC/ETH, 2-3 bps alts).">?</span></label>
+        <input id="spr" type="number" step="0.5" placeholder="Auto" style="width:62px">
+      </div>
+      <div class="fld">
+        <label>TP Thr.<span class="q" title="Trade-Through ticks required beyond TP price to count a limit TP fill (1 tick = eliminates optimistic touch-fill illusion).">?</span></label>
+        <input id="tpThr" type="number" min="0" max="10" value="1" style="width:50px">
       </div>
       <div class="fld">
         <label>Direction</label>
@@ -143,63 +163,84 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
       </div>
       <div class="fld">
         <label>SL / TP / Vol / CD</label>
-        <div style="display:flex;gap:4px">
-          <input id="slm" type="number" step="0.05" value="1.0" style="width:58px" title="Stop-Loss ATR Multiplier">
-          <input id="tpm" type="number" step="0.05" value="1.8" style="width:58px" title="Take-Profit ATR Multiplier">
-          <input id="volm" type="number" step="0.05" value="1.6" style="width:58px" title="Volume Spike Multiplier">
-          <input id="cd" type="number" step="1" value="4" style="width:48px" title="Cooldown Bars After Exit">
+        <div style="display:flex;gap:3px">
+          <input id="slm" type="number" step="0.05" value="1.0" style="width:52px" title="Stop-Loss ATR Multiplier">
+          <input id="tpm" type="number" step="0.05" value="1.8" style="width:52px" title="Take-Profit ATR Multiplier">
+          <input id="volm" type="number" step="0.05" value="1.6" style="width:52px" title="Volume Spike Multiplier">
+          <input id="cd" type="number" step="1" value="4" style="width:42px" title="Cooldown Bars">
         </div>
       </div>
       <input type="hidden" id="sigThresh" value="">
-      <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:#cbd5e1;padding-bottom:7px;cursor:pointer" title="Moves SL to Breakeven at +1.2R and trails ATR beyond +1.8R">
-        <input type="checkbox" id="trail" checked> BE + Trail
+      <label style="display:flex;align-items:center;gap:4px;font-size:11.5px;color:#cbd5e1;padding-bottom:6px;cursor:pointer" title="Moves SL to Breakeven at +1.2R and trails 1.4x ATR past +1.8R on every millisecond tick">
+        <input type="checkbox" id="trail" checked> BE+Trail
       </label>
-      <button class="btn btn-s" id="syncBtn">1. Sync Data</button>
-      <button class="btn btn-p" id="runBtn">2. Run Backtest</button>
+      <label style="display:flex;align-items:center;gap:4px;font-size:11.5px;color:#cbd5e1;padding-bottom:6px;cursor:pointer" title="Applies actual historical Bybit V5 settled funding rates while holding open trades">
+        <input type="checkbox" id="useFund" checked> Funding
+      </label>
+      <button class="btn btn-p" id="runBtn">Run Tick Backtest</button>
+      <button class="btn btn-r" id="runStopBtn" style="display:none">Stop</button>
     </div>
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;font-size:12px;color:var(--mut)">
-      <span id="cacheBadge">Checking cached data...</span>
-      <span id="syncStatus"></span>
+
+    <div class="vault-bar">
+      <div style="display:flex;flex-direction:column;gap:2px">
+        <span id="cacheBadge">Checking Bybit tick footprints &amp; funding cache...</span>
+        <span id="tickSsdBadge">Checking VM SSD lossless sweep-tick vault...</span>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+        <label style="display:flex;align-items:center;gap:4px;cursor:pointer" title="Pulls the coin's 1 lossless archive on demand and deletes the local SSD copy right after the run finishes (Drive backup untouched)."><input type="checkbox" id="zeroSsd"> Zero-SSD</label>
+        <button class="btn btn-s" id="syncBtn">Sync Footprints + Funding</button>
+        <button class="btn btn-s" id="fundAllBtn" title="Sync historical Bybit V5 funding rates for all 10 coins (~15s)">Sync All Funding</button>
+        <button class="btn btn-s" id="tickSyncBtn">Pull Coin Ticks</button>
+        <button class="btn btn-s" id="tickSyncAllBtn">Pull All 10</button>
+        <button class="btn btn-s" id="tickClearBtn">Free Coin SSD</button>
+        <button class="btn btn-a" id="auditBtn" title="Check local tick Parquet integrity, outage gaps, bars-vs-ticks volume match & live public.bybit.com CSV spot-check">Audit Data</button>
+      </div>
     </div>
+
+    <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--mut);margin-top:6px"><span id="syncStatus"></span><span id="runStatus"></span></div>
     <div class="prog" id="syncBar"><div id="syncFill"></div></div>
+    <div class="prog" id="runBar"><div id="runFill"></div></div>
+    <div id="staleWarn" class="warn-strip">Top-bar parameters changed since the last completed run — click <strong>Run Tick Backtest</strong> (or <strong>Auto-Discover Best Setups</strong>) to refresh results cleanly.</div>
     <div id="errBox" class="err-box"></div>
+    <div class="lim-bar">
+      <strong>Reality Scope:</strong> Both engines below share ONE exact Bybit millisecond tick replay engine (zero fake Binance candles, zero duplicate intrabar forks) with Bybit VIP 0 fees, historical funding, reaction latency, half-spread slippage, trade-through TP, and contract rounding. <em>Remaining unavoidable live-vs-backtest differences:</em> public Bybit daily CSVs contain Last-Trade prices (not Mark-Price ticks or L2 queue depth), hidden iceberg orders, and your own market impact. Final truth always comes from live forward-testing inside <strong>7. Bybit Paper Trading → Algo Control Center</strong>.
+    </div>
   </div>
 
+  <!-- ENGINE 1: AUTONOMOUS BEST-SETUP DISCOVERY ENGINE -->
   <div class="card" style="border-color:#2c4a75">
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
       <div>
-        <h3 style="margin:0;color:var(--grn)">Autonomous Best-Setup Discovery Engine (Zero Manual Guessing)</h3>
-        <div style="font-size:12px;color:var(--mut)">Automatically discovers optimal Timeframe (15m–4H), SL, TP, Volume, Cooldown, Trail, Direction, Signal Threshold &amp; Risk % independently for each strategy — verified on unseen 35% Out-of-Sample data + Parameter Plateau Stability.</div>
+        <h3 style="margin:0;color:var(--grn)">1. Autonomous Best-Setup Discovery Engine (Zero-Leakage &amp; Tick-Verified)</h3>
+        <div style="font-size:12px;color:var(--mut)">Searches Train (80%) with Purged Embargo → 8-Neighbor Plateau → Train-Only Risk Sizing → Exact Deflated Sharpe Ratio (DSR) → <strong>Stage-3 Top-3 Finalists True-Tick Tournament (Train 80% Only)</strong> → <strong>Stage-4 Disjoint Untouched 20% Holdout Tick Audit</strong> + DSR + 1,000-Run Monte Carlo Stress.</div>
       </div>
       <span id="optSummaryPill" class="pill p-muted">Ready</span>
     </div>
     <div class="row">
       <div class="fld">
-        <label>Goal Profile (No Manual Limits Needed)</label>
+        <label>Goal Profile</label>
         <select id="optProfile">
-          <option value="balanced" selected>High ROI + Stability (Balanced Pareto Knee)</option>
-          <option value="ultra_stable">Ultra-Stable / Low Drawdown (&lt;8% DD Focus)</option>
-          <option value="aggressive">Maximum ROI / High CAGR (&lt;18% DD Focus)</option>
+          <option value="balanced" selected>High ROI + Stability (Balanced Pareto)</option>
+          <option value="ultra_stable">Ultra-Stable / Low DD (&lt;8% Focus)</option>
+          <option value="aggressive">Max ROI / High CAGR (&lt;18% DD)</option>
         </select>
       </div>
       <div class="fld">
-        <label>Optional Max DD Cap %<span class="q" title="Leave blank to let the engine pick the ideal drawdown automatically, or enter a number like 8 or 10 to auto-scale Risk % under that DD limit.">?</span></label>
-        <input id="optDdCap" type="number" step="1" placeholder="Auto" style="width:120px">
+        <label>Max DD Cap %</label>
+        <input id="optDdCap" type="number" step="1" placeholder="Auto" style="width:92px">
       </div>
-      <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:#cbd5e1;padding-bottom:7px;cursor:pointer" title="Automatically scales Risk/Trade % per strategy to hit maximum stable ROI">
-        <input type="checkbox" id="optAutoRisk" checked> Auto-Calibrate Risk %
+      <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:#cbd5e1;padding-bottom:6px;cursor:pointer">
+        <input type="checkbox" id="optAutoRisk" checked> Auto-Risk % (Train Only)
       </label>
-      <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:#cbd5e1;padding-bottom:7px;cursor:pointer" title="Validates every setup on the final unseen 35% of data to prevent overfitting">
-        <input type="checkbox" id="optWfo" checked> 65/35 Walk-Forward Shield
+      <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:#cbd5e1;padding-bottom:6px;cursor:pointer">
+        <input type="checkbox" id="optWfo" checked> Purged WFO + Untouched 20% Holdout
       </label>
       <button class="btn btn-g" id="optBtn">Auto-Discover Best Setups</button>
       <button class="btn btn-r" id="optStopBtn" style="display:none">Stop</button>
     </div>
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;font-size:12px;color:var(--mut)">
-      <span id="optStatus">Click "Auto-Discover Best Setups" — the engine explores 15m/30m/1H/2H/4H, refines every parameter automatically, and grades stability from A+ to Overfit.</span>
-    </div>
+    <div style="font-size:12px;color:var(--mut);margin-top:6px" id="optStatus">Click "Auto-Discover Best Setups" — finalists are automatically tick-verified before appearing below.</div>
     <div class="prog" id="optBar"><div id="optFill" style="background:var(--grn)"></div></div>
-    <div class="guide">You don't need to guess parameters anymore. The engine runs a 3-stage search (Broad Multi-TF Exploration → Fine Coordinate Refinement → Auto Risk-Sizing + 4-Neighbor Plateau Check). Click <strong>Apply &amp; Inspect</strong> on any A+/A/B row to load its full charts &amp; trade journal below.</div>
+    <div class="guide">Every number in this table comes straight from true millisecond tick replay — identical to the Normal Backtester below. Check <strong>DSR</strong> (&gt;80% means unlikely to be a lucky search fluke), <strong>Plateau</strong> (robustness across SL/TP/Vol/CD neighbors), and <strong>MC 95% DD</strong> (realistic worst-case drawdown across 1,000 shuffled sequences).</div>
 
     <div id="portBox" class="port-box"></div>
 
@@ -208,16 +249,17 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
         <thead>
           <tr>
             <th>Strategy</th>
-            <th>Stability Grade</th>
-            <th>Auto-Discovered Optimal Setup</th>
-            <th>Plateau<span class="q" title="% of nearby parameter neighbors that are also profitable. >=75% means a robust edge, not a lucky fluke.">?</span></th>
+            <th>Grade</th>
+            <th>Optimal Tick-Verified Setup</th>
+            <th>Plateau</th>
+            <th>DSR<span class="q" title="Deflated Sharpe Ratio (Bailey &amp; Lopez de Prado): probability the edge is real after correcting for ALL tested combinations &amp; non-normal returns.">?</span></th>
             <th>Trades</th>
             <th>Win %</th>
             <th>CAGR %</th>
-            <th>Max DD %</th>
+            <th>Max / MC95 DD</th>
+            <th>Funding</th>
             <th>Sharpe</th>
-            <th>Calmar</th>
-            <th>Unseen 35% OOS</th>
+            <th>Holdout 20%</th>
             <th>Action</th>
           </tr>
         </thead>
@@ -226,74 +268,13 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
     </div>
   </div>
 
-
-  <div class="card" style="border-color:#0ea5e9">
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
-      <div>
-        <h3 style="margin:0;color:var(--blu)">Raw Millisecond Tick-by-Tick Backtest Engine (Full Replay)</h3>
-        <div style="font-size:12px;color:var(--mut)">Streams every single real Bybit trade tick chronologically — exact same-bar SL vs. TP order, millisecond Breakeven (+1.2R), continuous Trailing Stop (+1.8R), real stop-market slippage, and optional Intrabar Mid-Candle Tick Entries.</div>
-      </div>
-      <span id="tickRunPill" class="pill p-muted">Ready</span>
-    </div>
-    <div class="row">
-      <div class="fld">
-        <label>Tick Replay Mode<span class="q" title="Hybrid uses exact candle signals with millisecond entry/BE/Trail/SL/TP fills (direct Candle vs Tick proof). Intrabar triggers entries immediately mid-candle on real tick flow.">?</span></label>
-        <select id="tickMode">
-          <option value="hybrid" selected>Candle Entry + Exact Millisecond Tick Exits (Hybrid)</option>
-          <option value="intrabar">True Intrabar Tick Entry + Exact Millisecond Tick Exits</option>
-        </select>
-      </div>
-      <div class="fld">
-        <label>Strategies to Replay</label>
-        <select id="tickStrat">
-          <option value="ALL" selected>All 6 Strategies (Single Pass)</option>
-          <option value="raw_ignition">1. Raw Ignition (ST-1–4)</option>
-          <option value="raw_rdelta">2. Raw R-Delta (ST-5–8)</option>
-          <option value="mtf_ignition">3. MTF Institutional Ignition</option>
-          <option value="mtf_absorption">4. MTF Institutional Absorption</option>
-          <option value="mtf_liqsweep">5. MTF Liquidity Sweep (ST-9–10)</option>
-          <option value="mtf_vpin">6. MTF VPIN + VWAP Pullback</option>
-        </select>
-      </div>
-      <button class="btn btn-s" id="tickSyncBtn">1. Pull &amp; Merge Coin</button>
-      <button class="btn btn-s" id="tickSyncAllBtn" title="Pull & compact all 10 coins (~6 GB total) onto VM SSD in background">Pull All 10 (~6 GB)</button>
-      <button class="btn btn-p" id="tickRunBtn">2. Run Tick-by-Tick Backtest</button>
-      <button class="btn btn-r" id="tickStopBtn" style="display:none">Stop</button>
-      <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:#cbd5e1;padding-bottom:7px;cursor:pointer" title="Zero-SSD Mode: pulls the coin's 1 lossless archive from 5TB Drive if missing, runs the tick backtest, and deletes the local VM SSD copy immediately after finishing (5TB Drive stays untouched)."><input type="checkbox" id="tickZeroSsd"> Auto-Fetch &amp; Delete VM Copy</label>
-      <button class="btn btn-s" id="tickClearBtn" title="Delete local SSD raw tick cache for selected coin (5TB Drive backup stays untouched)">Free Coin SSD</button>
-    </div>
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;font-size:12px;color:var(--mut);flex-wrap:wrap;gap:6px">
-      <span id="tickSsdBadge">Checking VM SSD raw tick cache...</span>
-      <span id="tickRunStatus"></span>
-    </div>
-    <div class="prog" id="tickBar"><div id="tickFill" style="background:var(--blu)"></div></div>
-    <div class="guide">First click <strong>1. Pull Raw Ticks to SSD</strong> for the selected coin (copies your 5 TB Drive tick files to VM SSD once, e.g. ETHUSDT = 1.82 GB, ~30–60s). Then click <strong>2. Run Tick-by-Tick Backtest</strong> — uses the exact top-bar settings (TF, Capital, Risk %, Lev, Fees, SL/TP/Vol/CD, BE+Trail) and compares Candle vs. True Millisecond Tick results side-by-side.</div>
-
-    <div id="tickCmpWrap" style="overflow-x:auto;display:none;margin-top:10px">
-      <h4 style="margin:4px 0 6px;color:var(--blu)">Candle Backtest vs. True Millisecond Tick-by-Tick Impact</h4>
-      <table>
-        <thead>
-          <tr>
-            <th>Strategy</th>
-            <th>Trades (C → T)</th>
-            <th>Win % (C → T)</th>
-            <th>Candle Net PnL</th>
-            <th>Tick Net PnL</th>
-            <th>Tick Impact</th>
-            <th>Max DD (C → T)</th>
-            <th>Sharpe (C → T)</th>
-            <th>Stop Slippage</th>
-            <th>Exits (TP / BE-Tr / SL / T)</th>
-          </tr>
-        </thead>
-        <tbody id="tickCmpBody"></tbody>
-      </table>
-    </div>
-  </div>
-
+  <!-- ENGINE 2: NORMAL BACKTESTER (TRUE MILLISECOND TICK-BY-TICK) -->
   <div class="card" id="lbCard">
-    <h3 style="margin:0 0 6px">Manual / Applied Backtest Leaderboard <span id="rangeTag" style="font-size:12px;color:var(--mut);font-weight:400"></span></h3>
-    <div class="guide">Click any strategy row below (or click "Apply &amp; Inspect" above) to explore its Equity Curve, Underwater Drawdown, Gross vs. Fees, Hourly IST performance, and Click-to-Inspect Candlestick + Delta charts.</div>
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px">
+      <h3 style="margin:0">2. Normal Backtester Leaderboard (True Millisecond Tick-Exact)</h3>
+      <span id="rangeTag" class="pill p-muted">No run yet</span>
+    </div>
+    <div class="guide">Every single row below replays all 6 strategies chronologically across real Bybit sweep ticks with identical latency, spread, funding, and trade-through TP rules. Click any row to load its full KPI breakdown, Equity Curve, Drawdown, Fee/Funding Drag, Hourly IST Chart, and Click-to-Inspect Trade Chart.</div>
     <div style="overflow-x:auto">
       <table>
         <thead>
@@ -302,18 +283,18 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
             <th>Verdict</th>
             <th>Trades</th>
             <th>Win %</th>
-            <th>PF<span class="q" title="Profit Factor = Gross Wins / Gross Losses. Above 1.5 is strong.">?</span></th>
+            <th>PF</th>
             <th>Gross PnL</th>
-            <th>Fees Paid</th>
+            <th>Fees</th>
+            <th>Funding</th>
+            <th title="Informational breakdown of entry spread + stop-market overshoot already baked inside Gross PnL">Slip (in Gross)</th>
             <th>Net PnL</th>
-            <th>CAGR %</th>
-            <th>Max DD %</th>
-            <th>Sharpe</th>
-            <th>Calmar</th>
+            <th>Max / MC95 DD</th>
+            <th>Sharpe / DSR</th>
           </tr>
         </thead>
         <tbody id="lbBody">
-          <tr><td colspan="12" style="text-align:center;color:var(--mut);padding:18px">Click "Auto-Discover Best Setups" above or "2. Run Backtest" to view detailed metrics and charts.</td></tr>
+          <tr><td colspan="12" style="text-align:center;color:var(--mut);padding:18px">Click <strong>Run Tick Backtest</strong> in the top bar (or <strong>Auto-Discover Best Setups</strong> above) to inspect tick-verified results.</td></tr>
         </tbody>
       </table>
     </div>
@@ -331,10 +312,10 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
       </div>
     </div>
     <div class="grid4">
-      <div class="kcard"><h4>Profitability</h4><div id="kpiProf"></div></div>
+      <div class="kcard"><h4>Profitability &amp; Friction</h4><div id="kpiProf"></div></div>
       <div class="kcard"><h4>Win / Loss Quality</h4><div id="kpiWL"></div></div>
-      <div class="kcard"><h4>Risk &amp; Drawdown</h4><div id="kpiRisk"></div></div>
-      <div class="kcard"><h4>Ratios &amp; Efficiency</h4><div id="kpiRatios"></div></div>
+      <div class="kcard"><h4>Risk &amp; Monte Carlo Stress</h4><div id="kpiRisk"></div></div>
+      <div class="kcard"><h4>Statistical Edge &amp; Exits</h4><div id="kpiRatios"></div></div>
     </div>
   </div>
 
@@ -342,12 +323,12 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
     <div class="grid2">
       <div class="card">
         <h4 style="margin:0 0 4px">Equity Curve vs. Buy &amp; Hold</h4>
-        <div class="guide">Blue = your strategy balance. Dashed gray = buying and holding the asset over the same period.</div>
+        <div class="guide">Blue = tick-verified strategy equity after fees, funding &amp; slippage. Dashed gray = buy &amp; hold.</div>
         <div class="ch"><canvas id="eqChart"></canvas></div>
       </div>
       <div class="card">
         <h4 style="margin:0 0 4px">Underwater Drawdown (%)</h4>
-        <div class="guide">Shows how far below its peak balance the strategy fell at each moment.</div>
+        <div class="guide">Peak-to-trough decline over time (compare against Monte Carlo 95% DD in the Risk card above).</div>
         <div class="ch"><canvas id="ddChart"></canvas></div>
       </div>
     </div>
@@ -355,12 +336,12 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
     <div class="grid2">
       <div class="card">
         <h4 style="margin:0 0 4px">All 6 Strategies Head-to-Head</h4>
-        <div class="guide">Compares all 6 strategies under the currently loaded settings.</div>
+        <div class="guide">Compares all 6 strategies on the exact same tick dataset and friction settings.</div>
         <div class="ch"><canvas id="allChart"></canvas></div>
       </div>
       <div class="card">
-        <h4 style="margin:0 0 4px">Gross Profit vs. Fee Drag &amp; Long/Short Split</h4>
-        <div class="guide">Shows how much exchange fees take out of gross profit, plus Long vs. Short performance.</div>
+        <h4 style="margin:0 0 4px">Gross vs. Fees, Funding, Slippage &amp; Long/Short Split</h4>
+        <div class="guide">Visual breakdown of where real-world trading costs eat into gross profit.</div>
         <div class="ch-sm"><canvas id="feeChart"></canvas></div>
         <div id="lsBox" style="display:flex;gap:10px;margin-top:8px"></div>
       </div>
@@ -369,12 +350,12 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
     <div class="grid2">
       <div class="card">
         <h4 style="margin:0 0 4px">Trade Return Distribution (%)</h4>
-        <div class="guide">Green bars = winning trades; red bars = stop-losses.</div>
+        <div class="guide">Green bars = winning trades; red bars = losing trades.</div>
         <div class="ch-sm"><canvas id="histChart"></canvas></div>
       </div>
       <div class="card">
         <h4 style="margin:0 0 4px">Profitability by Hour of Day (IST)</h4>
-        <div class="guide">Spot which Indian Time (IST) hours produce profits vs. chop.</div>
+        <div class="guide">Use weak IST hours to configure your schedule window in Algo Control Center.</div>
         <div class="ch-sm"><canvas id="hourChart"></canvas></div>
       </div>
     </div>
@@ -382,17 +363,17 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
     <div class="card" id="inspectCard" style="display:none;border-color:var(--blu)">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
         <h4 style="margin:0;color:var(--blu)" id="inspectTitle">Trade Visual Inspector</h4>
-        <button class="btn btn-s" onclick="document.getElementById('inspectCard').style.display='none'">Close</button>
+        <button class="btn btn-s" onclick="$('inspectCard').style.display='none'">Close</button>
       </div>
       <div id="inspectReason" class="guide" style="display:block;border-left-color:var(--grn)"></div>
       <div id="candleBox" style="height:290px;width:100%"></div>
-      <div style="font-size:11px;color:var(--mut);margin:4px 0">Executed Order-Flow Delta (Green = Aggressive Buying, Red = Aggressive Selling)</div>
+      <div style="font-size:11px;color:var(--mut);margin:4px 0">Executed Bybit Order-Flow Delta (Green = Aggressive Buying, Red = Aggressive Selling)</div>
       <div id="deltaBox" style="height:110px;width:100%"></div>
     </div>
 
     <div class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
-        <h4 style="margin:0">Trade Journal (IST)</h4>
+        <h4 style="margin:0">Trade Journal (IST — Tick-Verified Fills)</h4>
         <div style="display:flex;gap:8px;align-items:center">
           <select id="tradeFilter">
             <option value="ALL">All Trades</option>
@@ -408,8 +389,8 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
         <table>
           <thead>
             <tr>
-              <th>#</th><th>Entry (IST)</th><th>Side</th><th>Entry</th><th>Exit</th>
-              <th>Reason</th><th>Hold</th><th>Gross</th><th>Fee</th><th>Net PnL</th><th>Chart</th>
+              <th>#</th><th>Entry (IST)</th><th>Side</th><th>Qty</th><th>Entry</th><th>Exit</th>
+              <th>Reason</th><th>Hold</th><th>Gross</th><th>Fee</th><th>Funding</th><th title="Already reflected inside Gross PnL">Slip (incl)</th><th>Net PnL</th><th>Chart</th>
             </tr>
           </thead>
           <tbody id="tradeBody"></tbody>
@@ -419,143 +400,330 @@ tbody tr.sel{background:#1c2942;outline:1px solid var(--blu)}
   </div>
 </div>
 
+<!-- DATA AUDIT MODAL -->
+<div id="auditModal" class="modal-bg" onclick="if(event.target===this)this.classList.remove('open')">
+  <div class="modal">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+      <h3 style="margin:0;color:var(--amb)">Forensic Data Integrity Audit (Local Vault vs. Official Bybit Raw CSV)</h3>
+      <button class="btn btn-s" onclick="$('auditModal').classList.remove('open')">Close</button>
+    </div>
+    <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
+      <button class="btn btn-p" onclick="runDataAudit($('sym').value, true)">Deep Audit + Spot-Check Live Bybit CSV (Selected Coin)</button>
+      <button class="btn btn-s" onclick="runDataAudit('ALL', false)">Quick Audit All 10 Local Coins</button>
+    </div>
+    <div id="auditBody" style="font-size:12px">Click a button above to verify timestamps, volume conservation, duplicate keys, outage gaps, and official Bybit CSV match.</div>
+  </div>
+</div>
+
 <script>
 const $=id=>document.getElementById(id);
-let DATA=null, ACTIVE_KEY="mtf_ignition", CHARTS={}, POLL=null, OPT_POLL=null, OPT_RES=null;
+let DATA=null, ACTIVE_KEY="mtf_ignition", CHARTS={}, POLL=null, RUN_POLL=null, OPT_POLL=null, OPT_RES=null, TICK_SYNC_POLL=null;
 const FX=()=>($("curr").value==="INR"?85:1);
 const SYM=()=>($("curr").value==="INR"?"₹":"$");
-const fmtM=v=>(v<0?"-":"")+SYM()+Math.abs(v*FX()).toLocaleString(undefined,{maximumFractionDigits:2});
-const cls=v=>v>0?"pos":(v<0?"neg":"");
+const fmtM=v=>(Number(v||0)<0?"-":"")+SYM()+Math.abs(Number(v||0)*FX()).toLocaleString(undefined,{maximumFractionDigits:2});
+const cls=v=>Number(v||0)>0?"pos":(Number(v||0)<0?"neg":"");
 
-function showErr(msg){
-  const el=$("errBox");
-  if(!msg){el.style.display="none";el.textContent="";return;}
-  el.textContent="Error: "+msg;
-  el.style.display="block";
-}
+function showErr(msg){const el=$("errBox");if(!msg){el.style.display="none";el.textContent="";return;}el.textContent="Error: "+msg;el.style.display="block";}
+function markStale(){if(DATA||OPT_RES)$("staleWarn").style.display="block";}
+["sym","days","tf","cap","risk","lev","fee","lat","spr","tpThr","dir","slm","tpm","volm","cd","trail","useFund"].forEach(id=>{
+  const el=$(id); if(el)el.addEventListener("change",markStale);
+});
 
 $("beginnerToggle").onchange=e=>document.body.classList.toggle("pro-mode",!e.target.checked);
-$("curr").onchange=()=>{if(DATA)renderAll();if(OPT_RES)renderOptResult(OPT_RES);if(TICK_RES)renderTickComparison(TICK_RES); loadTickSsdStatus();};
+$("curr").onchange=()=>{if(DATA)renderAll();if(OPT_RES)renderOptResult(OPT_RES);};
 $("tradeFilter").onchange=()=>{if(DATA)renderTrades();};
 
 async function safeJson(resp){
   const txt=await resp.text();
   let obj=null;
   try{obj=JSON.parse(txt);}catch(_){throw new Error(`HTTP ${resp.status}: ${txt.slice(0,180)}`);}
-  if(!resp.ok) throw new Error((obj&&obj.detail)||`HTTP ${resp.status}`);
+  if(!resp.ok)throw new Error((obj&&obj.detail)||`HTTP ${resp.status}`);
   return obj;
+}
+
+function collectParams(overrideStrategy=null){
+  const spVal=$("spr").value.trim();
+  return {
+    symbol:$("sym").value,
+    days:+$("days").value,
+    tf_min:+$("tf").value,
+    capital:+$("cap").value,
+    risk_pct:+$("risk").value,
+    leverage:+$("lev").value,
+    fee_rt:+$("fee").value,
+    latency_ms:+$("lat").value,
+    spread_bps:spVal===""?null:+spVal,
+    tp_through_ticks:+$("tpThr").value,
+    use_funding:$("useFund").checked,
+    direction:$("dir").value,
+    sl_mult:+$("slm").value,
+    tp_mult:+$("tpm").value,
+    vol_mult:+$("volm").value,
+    cooldown:+$("cd").value,
+    use_trail:$("trail").checked,
+    sig_thresh:$("sigThresh").value===""?null:+$("sigThresh").value,
+    auto_fetch_cleanup:$("zeroSsd").checked,
+    strategy:overrideStrategy||"ALL"
+  };
 }
 
 async function loadStatus(){
   try{
-    const r=await safeJson(await fetch("/api/orderflow/status"));
-    const src=$("src").value;
-    const bucket=src==="tick"?(r.cached_tick||r.cached):(r.cached_fast||{});
-    const c=bucket[$("sym").value]||{days:0};
-    const lbl=src==="tick"?(c.compact?`Tick Footprint • Instant ${c.compact_mb}MB`:"Tick Footprint"):"Fast 1m Delta";
-    let vaultNote="";
-    if(r.vault && r.vault.running){
-      vaultNote=` | 5TB Vault Sync: ${r.vault.current} (${r.vault.completed_slots}/${r.vault.total_slots}, ${(r.vault.uploaded_mb/1024).toFixed(2)} GB)`;
-    }
-    $("cacheBadge").textContent=(c.days?`Cached [${lbl}] ${$("sym").value}: ~${c.days} days (${c.start} → ${c.end})`:`No cached [${lbl}] data for ${$("sym").value} yet — click "1. Sync Data".`)+vaultNote;
+    const [r, tr]=await Promise.all([safeJson(await fetch("/api/orderflow/status")), safeJson(await fetch("/api/orderflow/ticks/status"))]);
+    const sym=$("sym").value;
+    const c=(r.cached_tick&&r.cached_tick[sym])||{days:0};
+    const fm=(r.funding&&r.funding[sym])||{synced:false,count:0};
+    $("cacheBadge").innerHTML=`Footprints [${sym}]: ${c.days?`<strong>${c.days}d</strong> (${c.compact_mb||0} MB)`:'<span class="neg">Not synced</span>'} | Funding [${sym}]: ${fm.synced?`<span class="pos">${fm.count} settled rates</span> (${fm.start} → ${fm.end})`:'<span class="neg">Not synced — click Sync</span>'}`;
+
+    const tc=(tr.symbols&&tr.symbols[sym])||{days:0,size_gb:0};
+    $("tickSsdBadge").textContent=tc.days
+      ? `Tick Vault [${sym}]: ${(tc.rows/1e6).toFixed(1)}M sweep ticks (${tc.size_gb} GB • ${tc.start} → ${tc.end}) | ${tr.merged_coins||0}/10 on SSD (${tr.total_ticks_gb||0} GB) | VM Free: ${tr.free_disk_gb} GB`
+      : `Tick Vault [${sym}]: Not on SSD (${tr.merged_coins||0}/10 cached) | VM Free: ${tr.free_disk_gb} GB`;
+
     const s=r.sync||{};
-    $("syncStatus").textContent=s.msg||"";
     if(s.running){
+      $("syncStatus").textContent=s.msg||"Syncing...";
       $("syncBar").style.display="block";
       $("syncFill").style.width=(s.total?Math.round(100*s.done/s.total):5)+"%";
       $("syncBtn").disabled=true;
       if(!POLL)POLL=setInterval(loadStatus,2000);
     }else{
       $("syncBtn").disabled=false;
-      if(POLL){clearInterval(POLL);POLL=null;$("syncFill").style.width="100%";setTimeout(()=>$("syncBar").style.display="none",1200);}
+      if(POLL){clearInterval(POLL);POLL=null;$("syncFill").style.width="100%";setTimeout(()=>$("syncBar").style.display="none",1000);}
+    }
+
+    const ts=tr.sync||{};
+    if(ts.running){
+      $("runStatus").textContent=ts.msg||"Pulling ticks...";
+      $("tickSyncBtn").disabled=true;$("tickSyncAllBtn").disabled=true;
+      if(!TICK_SYNC_POLL)TICK_SYNC_POLL=setInterval(loadStatus,2000);
+    }else{
+      $("tickSyncBtn").disabled=false;$("tickSyncAllBtn").disabled=false;
+      if(TICK_SYNC_POLL){clearInterval(TICK_SYNC_POLL);TICK_SYNC_POLL=null;if(ts.error)showErr(ts.error);else if(ts.msg)$("runStatus").textContent=ts.msg;}
     }
   }catch(e){showErr(e.message);}
 }
 
-$("sym").onchange=()=>{loadStatus();loadTickSsdStatus();};
-$("src").onchange=loadStatus;
-
+$("sym").onchange=loadStatus;
 $("syncBtn").onclick=async()=>{
   showErr("");
   try{
-    await safeJson(await fetch("/api/orderflow/sync",{
-      method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({symbol:$("sym").value,days:+$("days").value,source:$("src").value})
-    }));
+    await safeJson(await fetch("/api/orderflow/sync",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({symbol:$("sym").value,days:+$("days").value})}));
     loadStatus();
   }catch(e){showErr(e.message);}
 };
-
-async function executeBacktest(overrideKey=null, scrollTarget=null){
-  showErr("");
-  $("runBtn").disabled=true;
-  $("runBtn").textContent="Running...";
+$("fundAllBtn").onclick=async()=>{
+  showErr(""); $("fundAllBtn").disabled=true; $("syncStatus").textContent="Syncing Bybit V5 historical funding for all 10 coins...";
   try{
-    const payload={
-      symbol:$("sym").value,
-      source:$("src").value,
-      tf_min:+$("tf").value,
-      days:+$("days").value,
-      capital:+$("cap").value,
-      risk_pct:+$("risk").value,
-      leverage:+$("lev").value,
-      fee_rt:+$("fee").value,
-      direction:$("dir").value,
-      sl_mult:+$("slm").value,
-      tp_mult:+$("tpm").value,
-      vol_mult:+$("volm").value,
-      cooldown:+$("cd").value,
-      use_trail:$("trail").checked,
-      sig_thresh:$("sigThresh").value===""?null:+$("sigThresh").value
-    };
-    const res=await safeJson(await fetch("/api/orderflow/run",{
-      method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify(payload)
-    }));
-    if(!res.ok){showErr(res.detail||"Backtest failed");return;}
-    DATA=res;
-    const keys=Object.keys(res.strategies);
-    ACTIVE_KEY=(overrideKey && res.strategies[overrideKey])
-      ? overrideKey
-      : keys.sort((a,b)=>res.strategies[b].metrics.net_pnl-res.strategies[a].metrics.net_pnl)[0];
-    renderAll();
-    if(scrollTarget && $(scrollTarget)) $(scrollTarget).scrollIntoView({behavior:"smooth"});
-  }catch(e){
-    showErr(e.message||"Backtest request failed");
-  }finally{
-    $("runBtn").disabled=false;
-    $("runBtn").textContent="2. Run Backtest";
-  }
-}
-
-$("runBtn").onclick=()=>{
-  $("sigThresh").value="";
-  executeBacktest(null,"lbCard");
+    await safeJson(await fetch("/api/orderflow/funding/sync",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({symbol:"ALL",days:400})}));
+    $("syncStatus").textContent="All 10 coins funding rates synced!";
+    loadStatus();
+  }catch(e){showErr(e.message);}finally{$("fundAllBtn").disabled=false;}
+};
+$("tickSyncBtn").onclick=async()=>{
+  showErr("");
+  try{await safeJson(await fetch("/api/orderflow/ticks/sync",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({symbol:$("sym").value})}));loadStatus();}catch(e){showErr(e.message);}
+};
+$("tickSyncAllBtn").onclick=async()=>{
+  if(!confirm("Pull & verify all 10 lossless coin archives (~3.44 GB total) from 5 TB Drive to VM SSD?"))return;
+  showErr("");
+  try{await safeJson(await fetch("/api/orderflow/ticks/sync",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({symbol:"ALL"})}));loadStatus();}catch(e){showErr(e.message);}
+};
+$("tickClearBtn").onclick=async()=>{
+  const sym=$("sym").value;
+  if(!confirm(`Remove local VM SSD ticks for ${sym}? (5 TB Google Drive archive stays untouched.)`))return;
+  try{const r=await safeJson(await fetch("/api/orderflow/ticks/clear",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({symbol:sym})}));$("runStatus").textContent=`Cleared ${r.removed_files} files for ${sym}.`;loadStatus();}catch(e){showErr(e.message);}
 };
 
-function mkChart(id,cfg){
-  if(typeof Chart==="undefined") return;
-  if(CHARTS[id]){try{CHARTS[id].destroy();}catch(_){}}
-  CHARTS[id]=new Chart($(id),cfg);
+// --- FORENSIC DATA AUDIT MODAL ---
+$("auditBtn").onclick=()=>{$("auditModal").classList.add("open");runDataAudit($("sym").value, false);};
+window.runDataAudit=async(sym, spot)=>{
+  $("auditBody").innerHTML=`<div class="mut">Running forensic audit for <strong>${sym}</strong>${spot?" + downloading raw CSV from public.bybit.com...":""} (please wait ~5–20s)...</div>`;
+  try{
+    const r=await safeJson(await fetch(`/api/orderflow/data-audit?symbol=${sym}&spot_check=${spot}`));
+    $("auditBody").innerHTML=(r.results||[]).map(x=>{
+      const okCls=x.ok && !(x.warnings||[]).length ? "p-green" : (x.ok ? "p-amber" : "p-red");
+      const spotHtml=x.bybit_spot_check ? (x.bybit_spot_check.error
+        ? `<div class="neg">Live Bybit Spot-Check Error (${x.bybit_spot_check.date}): ${x.bybit_spot_check.error}</div>`
+        : `<div style="margin-top:5px;padding:6px 8px;background:#0e1b18;border:1px solid var(--grn);border-radius:5px"><strong>Live public.bybit.com Spot-Check (${x.bybit_spot_check.date}):</strong> <span class="pill p-green">${x.bybit_spot_check.verdict}</span> | Raw rows ${x.bybit_spot_check.raw_bybit_rows.toLocaleString()} → Sweep rows ${x.bybit_spot_check.local_sweep_rows.toLocaleString()} | TotVol Δ ${x.bybit_spot_check.tot_vol_diff_pct}% | BuyVol Δ ${x.bybit_spot_check.buy_vol_diff_pct}% | SellVol Δ ${x.bybit_spot_check.sell_vol_diff_pct}% | Price Bounds Exact: ${x.bybit_spot_check.price_bounds_exact}</div>`) : "";
+      return `<div class="kcard" style="margin-bottom:8px">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <strong>${x.symbol} (${x.size_gb||0} GB • ${(x.rows||0).toLocaleString()} ticks)</strong>
+          <span class="pill ${okCls}">${x.ok ? ((x.warnings||[]).length ? "OK WITH WARNINGS" : "VERIFIED CLEAN") : "ERROR"}</span>
+        </div>
+        <div class="mut" style="font-size:11px;margin-top:4px">Range: ${x.start_utc} → ${x.end_utc} UTC | Days: ${x.days_present} | Price: ${x.min_px} → ${x.max_px} | Bad rows: ${x.bad_rows} | Dup keys (3d sample): ${x.sample_dup_keys} | Out-of-order: ${x.sample_out_of_order} | Bars vs Ticks Vol Δ: ${x.bars_vs_ticks_vol_diff_pct!==undefined?x.bars_vs_ticks_vol_diff_pct+"%":"-"}</div>
+        ${(x.warnings||[]).map(w=>`<div class="amb" style="font-size:11px;margin-top:3px">⚠ ${w}</div>`).join("")}
+        ${(x.errors||[]).map(er=>`<div class="neg" style="font-size:11px;margin-top:3px">✖ ${er}</div>`).join("")}
+        ${spotHtml}
+      </div>`;
+    }).join("");
+  }catch(e){$("auditBody").innerHTML=`<span class="neg">${e.message}</span>`;}
+};
+
+// --- ENGINE 2: NORMAL BACKTESTER (ALWAYS TRUE TICK-BY-TICK) ---
+async function pollRun(preferKey=null, scrollTo=null){
+  try{
+    const r=await safeJson(await fetch("/api/orderflow/run/status"));
+    if(r.msg)$("runStatus").textContent=r.msg;
+    if(r.running){
+      $("runBtn").disabled=true;
+      $("runStopBtn").style.display="inline-block";
+      $("runBar").style.display="block";
+      $("runFill").style.width=(r.total_days?Math.min(99,Math.round(100*r.done_days/r.total_days)):5)+"%";
+      if(!RUN_POLL)RUN_POLL=setInterval(()=>pollRun(preferKey, scrollTo),1200);
+    }else{
+      $("runBtn").disabled=false;
+      $("runStopBtn").style.display="none";
+      const wasPolling=!!RUN_POLL;
+      if(RUN_POLL){clearInterval(RUN_POLL);RUN_POLL=null;$("runFill").style.width="100%";setTimeout(()=>$("runBar").style.display="none",1000);}
+      if(r.error && wasPolling)showErr(r.error);
+      else if(r.result && r.result.ok){
+        DATA=r.result;
+        $("staleWarn").style.display="none";
+        const keys=Object.keys(DATA.strategies);
+        ACTIVE_KEY=(preferKey && DATA.strategies[preferKey])?preferKey:keys.sort((a,b)=>DATA.strategies[b].metrics.net_pnl-DATA.strategies[a].metrics.net_pnl)[0];
+        renderAll();
+        if(scrollTo && $(scrollTo) && wasPolling)$(scrollTo).scrollIntoView({behavior:"smooth"});
+      }
+    }
+  }catch(e){showErr(e.message);}
 }
+
+async function launchNormalBacktest(preferKey=null, scrollTo="lbCard"){
+  showErr("");
+  $("runBtn").disabled=true;
+  $("runStatus").textContent="Launching unified true tick-by-tick backtest...";
+  try{
+    await safeJson(await fetch("/api/orderflow/run",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify(collectParams("ALL"))
+    }));
+    pollRun(preferKey, scrollTo);
+  }catch(e){$("runBtn").disabled=false;showErr(e.message);}
+}
+$("runBtn").onclick=()=>{$("sigThresh").value="";launchNormalBacktest(null,"lbCard");};
+$("runStopBtn").onclick=()=>fetch("/api/orderflow/run/cancel",{method:"POST"});
+
+// --- ENGINE 1: AUTONOMOUS DISCOVERY ENGINE ---
+async function pollOpt(){
+  try{
+    const r=await safeJson(await fetch("/api/orderflow/optimize/status"));
+    $("optStatus").textContent=r.msg||"";
+    if(r.running){
+      $("optBtn").disabled=true;
+      $("optStopBtn").style.display="inline-block";
+      $("optSummaryPill").className="pill p-blue";
+      $("optSummaryPill").textContent="Discovering + Tick Verifying...";
+      $("optBar").style.display="block";
+      $("optFill").style.width=(r.total?Math.min(99,Math.round(100*r.done/r.total)):5)+"%";
+      if(!OPT_POLL)OPT_POLL=setInterval(pollOpt,1400);
+    }else{
+      $("optBtn").disabled=false;
+      $("optStopBtn").style.display="none";
+      if(OPT_POLL){clearInterval(OPT_POLL);OPT_POLL=null;$("optFill").style.width="100%";setTimeout(()=>$("optBar").style.display="none",1000);}
+      if(r.error){$("optSummaryPill").className="pill p-red";$("optSummaryPill").textContent="Stopped / Error";}
+      else if(r.result && r.result.ok){OPT_RES=r.result;$("staleWarn").style.display="none";renderOptResult(OPT_RES);}
+    }
+  }catch(e){showErr(e.message);}
+}
+
+$("optBtn").onclick=async()=>{
+  showErr(""); $("optBtn").disabled=true;
+  $("optStatus").textContent="Launching 4-stage zero-leakage tick-verified discovery...";
+  try{
+    const ddVal=$("optDdCap").value.trim();
+    const base=collectParams("ALL");
+    await safeJson(await fetch("/api/orderflow/optimize",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({...base,profile:$("optProfile").value,max_dd_cap:ddVal===""?null:+ddVal,auto_risk:$("optAutoRisk").checked,use_wfo:$("optWfo").checked})
+    }));
+    pollOpt();
+  }catch(e){$("optBtn").disabled=false;showErr(e.message);}
+};
+$("optStopBtn").onclick=()=>fetch("/api/orderflow/optimize/cancel",{method:"POST"});
+
+function renderOptResult(res){
+  $("optTableWrap").style.display="block";
+  const hoCnt=res.strategies.filter(s=>s.best&&s.best.wfo_status==="Holdout Verified").length;
+  $("optSummaryPill").className=hoCnt>0?"pill p-green":"pill p-amber";
+  $("optSummaryPill").textContent=`TICK-VERIFIED • ${hoCnt}/${res.strategies.length} Holdout Verified • ${res.total_evals} trials in ${res.elapsed_sec}s`;
+
+  if(res.portfolio){
+    const pf=res.portfolio;
+    $("portBox").style.display="block";
+    $("portBox").innerHTML=`<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+      <div><strong style="color:var(--grn);font-size:13px">Auto-Combined Multi-Strategy Portfolio (${pf.strategy_count} Holdout-Verified, &ge;25 Tick Trades)</strong><div style="font-size:11px;color:var(--mut)">${pf.included.join(" + ")}</div></div>
+      <div style="display:flex;gap:14px;font-size:12px;flex-wrap:wrap">
+        <span>Net PnL: <strong class="${cls(pf.net_pnl)}">${fmtM(pf.net_pnl)} (${pf.net_ret_pct}%)</strong></span>
+        <span>CAGR: <strong class="${cls(pf.cagr_pct)}">${pf.cagr_pct}%</strong></span>
+        <span>Max DD: <strong class="neg">-${pf.max_dd_pct}%</strong></span>
+        <span>Sharpe: <strong class="${cls(pf.sharpe)}">${pf.sharpe}</strong></span>
+        <span>Calmar: <strong class="${cls(pf.calmar)}">${pf.calmar}</strong></span>
+      </div></div>`;
+  }else{$("portBox").style.display="none";}
+
+  $("optBody").innerHTML=res.strategies.map((s,idx)=>{
+    const b=s.best, p=b.params, m=b.metrics, oos=b.oos_metrics;
+    const tfLbl=p.tf_min>=60?`${p.tf_min/60}H`:`${p.tf_min}m`;
+    const setupStr=`<strong>${tfLbl}</strong> | ${p.direction} | Risk <strong>${p.risk_pct}%</strong> | SL ${p.sl_mult} | TP ${p.tp_mult} | Vol ${p.vol_mult} | CD ${p.cooldown} | ${p.use_trail?"Trail ON":"Trail OFF"}`;
+    const oCls=b.wfo_status==="Holdout Verified"?"p-green":(b.wfo_status==="Overfit Risk"?"p-red":"p-amber");
+    const hoHtml=oos?`<span class="pill ${oCls}">${b.wfo_status}</span><div style="font-size:10px;color:var(--mut)">${oos.trades}t • Sh ${oos.sharpe} • ${fmtM(oos.net_pnl)}</div>`:`<span class="pill p-muted">${b.wfo_status}</span>`;
+    return `<tr>
+      <td><strong>${s.name}</strong><div style="font-size:10.5px;color:var(--mut)">${s.group} • ${s.tested_setups} trials • Top-${s.finalists_tick_tested||1} tick-tested</div></td>
+      <td><span class="pill p-${s.grade_color}">${s.grade}</span></td>
+      <td style="text-align:left;font-size:11px">${setupStr}</td>
+      <td class="${s.plateau_pct>=75?'pos':(s.plateau_pct<50?'neg':'')}">${s.plateau_pct}%</td>
+      <td class="${m.dsr_pct>=80?'pos':(m.dsr_pct<50?'neg':'')}">${m.dsr_pct}%</td>
+      <td>${m.trades}</td>
+      <td>${m.win_rate}%</td>
+      <td class="${cls(m.cagr_pct)}">${m.cagr_pct}%</td>
+      <td class="neg">-${m.max_dd_pct}% / -${m.mc_dd_95}%</td>
+      <td class="${cls(m.total_funding)}">${fmtM(m.total_funding)}</td>
+      <td class="${cls(m.sharpe)}">${m.sharpe}</td>
+      <td>${hoHtml}</td>
+      <td style="display:flex;gap:4px;justify-content:flex-end">
+        <button class="btn btn-p" style="padding:4px 8px;font-size:11px" onclick="applyOptSetup(${idx})">Inspect</button>
+        <button class="btn btn-g" style="padding:4px 8px;font-size:11px" onclick="deployOptToAlgo(${idx})">Deploy Live</button>
+      </td>
+    </tr>`;
+  }).join("");
+}
+
+window.applyOptSetup=async idx=>{
+  if(!OPT_RES)return;
+  const s=OPT_RES.strategies[idx]; if(!s||!s.best)return;
+  const p=s.best.params;
+  $("tf").value=String(p.tf_min); $("risk").value=String(p.risk_pct); $("dir").value=String(p.direction||"BOTH");
+  $("slm").value=String(p.sl_mult); $("tpm").value=String(p.tp_mult); $("volm").value=String(p.vol_mult);
+  $("cd").value=String(p.cooldown); $("trail").checked=!!p.use_trail;
+  $("sigThresh").value=(p.sig_thresh!==undefined&&p.sig_thresh!==null)?String(p.sig_thresh):"";
+  await launchNormalBacktest(s.key,"detailSec");
+};
+
+// --- RENDER LEADERBOARD, KPIs, CHARTS & INSPECTOR ---
+function mkChart(id,cfg){if(typeof Chart==="undefined")return;if(CHARTS[id]){try{CHARTS[id].destroy();}catch(_){}}CHARTS[id]=new Chart($(id),cfg);}
 function kv(l,v,tip="",c=""){return `<div class="kv"><span>${l}${tip?`<span class="q" title="${tip}">?</span>`:""}</span><strong class="${c}">${v}</strong></div>`;}
 
 function renderAll(){
   if(!DATA||!DATA.strategies)return;
-  $("rangeTag").textContent=`(${DATA.symbol} • ${DATA.tf_min}m bars • ${DATA.engine==="raw_tick"?(DATA.bar_count/1e6).toFixed(2)+"M RAW TICKS ("+DATA.tick_mode+")":DATA.bar_count.toLocaleString()+" candles"} • ${DATA.start_ist} → ${DATA.end_ist} IST)`;
+  $("rangeTag").className="pill p-green";
+  $("rangeTag").textContent=`${DATA.run_signature} • ${(DATA.ticks_processed/1e6).toFixed(1)}M ticks (${DATA.elapsed_sec}s)`;
   $("detailSec").style.display="block";
   $("chartsSec").style.display="block";
   const rows=Object.values(DATA.strategies).sort((a,b)=>b.metrics.net_pnl-a.metrics.net_pnl);
   $("lbBody").innerHTML=rows.map(s=>{
     const m=s.metrics;
     return `<tr class="click ${s.key===ACTIVE_KEY?'sel':''}" onclick="selectStrat('${s.key}')">
-      <td><strong>${s.name}</strong><div style="font-size:11px;color:var(--mut)">${s.group} • ${s.style}</div></td>
+      <td><strong>${s.name}</strong><div style="font-size:10.5px;color:var(--mut)">${s.group} • ${s.style}</div></td>
       <td><span class="pill p-${m.verdict_color}">${m.verdict}</span></td>
       <td>${m.trades}</td><td>${m.win_rate}%</td><td>${m.profit_factor}</td>
-      <td class="${cls(m.gross_pnl)}">${fmtM(m.gross_pnl)}</td><td>${fmtM(m.total_fees)}</td>
+      <td class="${cls(m.gross_pnl)}">${fmtM(m.gross_pnl)}</td>
+      <td class="neg">-${fmtM(m.total_fees)}</td>
+      <td class="${cls(m.total_funding)}">${fmtM(m.total_funding)}</td>
+      <td class="neg">-${fmtM(m.stop_slippage_usd)}</td>
       <td class="${cls(m.net_pnl)}">${fmtM(m.net_pnl)}</td>
-      <td class="${cls(m.cagr_pct)}">${m.cagr_pct}%</td><td class="neg">-${m.max_dd_pct}%</td>
-      <td class="${cls(m.sharpe)}">${m.sharpe}</td><td class="${cls(m.calmar)}">${m.calmar}</td></tr>`;
+      <td class="neg">-${m.max_dd_pct}% / -${m.mc_dd_95}%</td>
+      <td class="${cls(m.sharpe)}">${m.sharpe} / ${m.dsr_pct}%</td></tr>`;
   }).join("");
   renderDetail();
 }
@@ -563,71 +731,53 @@ function renderAll(){
 window.selectStrat=k=>{ACTIVE_KEY=k;renderAll();};
 
 function renderDetail(){
-  const s=DATA.strategies[ACTIVE_KEY];
-  if(!s)return;
-  const m=s.metrics;
+  const s=DATA.strategies[ACTIVE_KEY]; if(!s)return;
+  const m=s.metrics, ec=m.exit_counts||{};
   $("activeName").textContent=s.name;
   $("activeDesc").textContent=s.summary;
   $("activeBadge").className="pill p-"+m.verdict_color;
   $("activeBadge").textContent=m.verdict;
   $("exportBtn").href=`/api/orderflow/export?strategy=${ACTIVE_KEY}`;
 
-  $("kpiProf").innerHTML=kv("Net PnL",`${fmtM(m.net_pnl)} (${m.net_ret_pct}%)`,"Final profit after all fees/slippage",cls(m.net_pnl))
-    +kv("Gross PnL",fmtM(m.gross_pnl),"Profit before exchange fees",cls(m.gross_pnl))
-    +kv("Fees & Slippage",fmtM(-m.total_fees),"Total trading cost paid","neg")
-    +kv("CAGR (Annualized)",m.cagr_pct+"%","Compounded annual growth rate",cls(m.cagr_pct))
-    +kv("Profit Factor",m.profit_factor,"Gross Wins / Gross Losses (>1.5 strong)",m.profit_factor>=1.3?"pos":(m.profit_factor<1?"neg":""));
+  $("kpiProf").innerHTML=kv("Net PnL (All Friction)",`${fmtM(m.net_pnl)} (${m.net_ret_pct}%)`,"After fees, historical funding & entry/stop slippage",cls(m.net_pnl))
+    +kv("Gross PnL",fmtM(m.gross_pnl),"",cls(m.gross_pnl))
+    +kv("Trading Fees",fmtM(-m.total_fees),"Bybit VIP 0 schedule","neg")
+    +kv("Bybit Funding Net",fmtM(m.total_funding),`${m.funding_events_cnt||0} settled funding intervals`,cls(m.total_funding))
+    +kv("Slippage (incl. in Gross)",fmtM(-m.stop_slippage_usd),"Informational breakdown: already deducted inside Gross PnL (not subtracted again from Net PnL)","neg");
 
   const pctBar=(m.avg_win+m.avg_loss)>0?Math.round(100*m.avg_win/(m.avg_win+m.avg_loss)):50;
-  $("kpiWL").innerHTML=kv("Win Rate",m.win_rate+"%","% of trades closed in profit")
-    +kv("Avg Winning Trade",fmtM(m.avg_win),"Average profit on winning trades","pos")
-    +kv("Avg Losing Trade",fmtM(-m.avg_loss),"Average loss on losing trades","neg")
-    +kv("Avg Win : Loss (R:R)",`${m.rr_ratio} : 1`,"Reward-to-risk ratio realized")
-    +kv("Best / Worst",`${fmtM(m.best_trade)} / ${fmtM(m.worst_trade)}`)
-    +`<div class="bar-bg" title="Green = Avg Win share vs Red = Avg Loss share"><div class="bar-fg" style="width:${pctBar}%"></div></div>`;
+  $("kpiWL").innerHTML=kv("Win Rate",m.win_rate+"%")
+    +kv("Avg Win / Avg Loss",`${fmtM(m.avg_win)} / ${fmtM(-m.avg_loss)}`)
+    +kv("Realized R:R",`${m.rr_ratio} : 1`)
+    +kv("Expectancy / Trade",fmtM(m.expectancy),"",cls(m.expectancy))
+    +kv("Profit Factor",m.profit_factor,"",m.profit_factor>=1.3?"pos":(m.profit_factor<1?"neg":""))
+    +`<div class="bar-bg"><div class="bar-fg" style="width:${pctBar}%"></div></div>`;
 
-  $("kpiRisk").innerHTML=kv("Max Drawdown",`-${m.max_dd_pct}% (${fmtM(-m.max_dd_amt)})`,"Worst peak-to-trough drop","neg")
-    +kv("Avg Drawdown",`-${m.avg_dd_pct}%`,"Typical underwater dip")
-    +kv("Longest DD",`${m.longest_dd_days} days`,"Longest time spent below peak equity")
-    +kv("Max Win Streak",m.max_win_streak)
-    +kv("Max Loss Streak",m.max_loss_streak,"",m.max_loss_streak>=6?"neg":"");
+  $("kpiRisk").innerHTML=kv("Historical Max DD",`-${m.max_dd_pct}% (${fmtM(-m.max_dd_amt)})`,"","neg")
+    +kv("Monte Carlo 95% DD",`-${m.mc_dd_95}%`,"1,000 shuffled sequences + extra cost stress","neg")
+    +kv("Monte Carlo 99% DD",`-${m.mc_dd_99}%`,"","neg")
+    +kv("MC Prob. of Loss",`${m.prob_loss_pct}%`,"",m.prob_loss_pct>30?"neg":"")
+    +kv("Max W/L Streak",`${m.max_win_streak}W / ${m.max_loss_streak}L`);
 
-  $("kpiRatios").innerHTML=kv("Sharpe Ratio",m.sharpe,"Return per unit of total volatility (>1 good)",cls(m.sharpe))
-    +kv("Calmar Ratio",m.calmar,"CAGR / Max Drawdown (>1.5 strong)",cls(m.calmar))
-    +kv("Sortino Ratio",m.sortino,"Like Sharpe, penalizing only downside drops",cls(m.sortino))
-    +kv("Expectancy / Trade",fmtM(m.expectancy),"Expected net PnL per trade",cls(m.expectancy))
-    +kv("Avg Hold Time",`${m.avg_hold_min} min`);
+  $("kpiRatios").innerHTML=kv("CAGR / Sharpe / Sortino",`${m.cagr_pct}% / ${m.sharpe} / ${m.sortino}`)
+    +kv("Calmar Ratio",m.calmar,"",cls(m.calmar))
+    +kv("Deflated Sharpe (DSR)",`${m.dsr_pct}% (${m.dsr_label})`,"",m.dsr_pct>=80?"pos":(m.dsr_pct<50?"neg":""))
+    +kv("Avg Hold Time",`${m.avg_hold_min} min`)
+    +kv("Exits TP/BE-Tr/SL/T",`${ec.TP||0} / ${ec["TRAIL/BE"]||0} / ${ec.SL||0} / ${ec.TIME||0}`);
 
   const eq=s.equity_curve||[], lbl=eq.map(p=>p.t), fx=FX();
   const baseOpts={responsive:true,maintainAspectRatio:false,plugins:{legend:{labels:{color:"#cbd5e1",boxWidth:12}}},scales:{x:{ticks:{color:"#64748b",maxTicksLimit:8},grid:{color:"#1b2436"}},y:{ticks:{color:"#94a3b8"},grid:{color:"#1b2436"}}}};
-
-  mkChart("eqChart",{type:"line",data:{labels:lbl,datasets:[
-    {label:s.name,data:eq.map(p=>p.eq*fx),borderColor:"#38bdf8",backgroundColor:"rgba(56,189,248,.1)",fill:true,pointRadius:0,borderWidth:2},
-    {label:"Buy & Hold",data:eq.map(p=>p.bh*fx),borderColor:"#64748b",borderDash:[5,4],pointRadius:0,borderWidth:1.5}
-  ]},options:baseOpts});
-
+  mkChart("eqChart",{type:"line",data:{labels:lbl,datasets:[{label:s.name,data:eq.map(p=>p.eq*fx),borderColor:"#38bdf8",backgroundColor:"rgba(56,189,248,.1)",fill:true,pointRadius:0,borderWidth:2},{label:"Buy & Hold",data:eq.map(p=>p.bh*fx),borderColor:"#64748b",borderDash:[5,4],pointRadius:0,borderWidth:1.5}]},options:baseOpts});
   mkChart("ddChart",{type:"line",data:{labels:lbl,datasets:[{label:"Drawdown %",data:eq.map(p=>p.dd),borderColor:"#ef4444",backgroundColor:"rgba(239,68,68,.2)",fill:true,pointRadius:0,borderWidth:1.5}]},options:baseOpts});
-
   const cols=["#f43f5e","#f59e0b","#10b981","#38bdf8","#a855f7","#eab308"];
-  mkChart("allChart",{type:"line",data:{labels:lbl,datasets:Object.values(DATA.strategies).map((st,idx)=>({
-    label:st.name,data:(st.equity_curve||[]).map(p=>p.eq*fx),borderColor:cols[idx%cols.length],pointRadius:0,borderWidth:st.key===ACTIVE_KEY?2.8:1.4
-  }))},options:baseOpts});
-
-  mkChart("feeChart",{type:"bar",data:{labels:["Gross PnL","Fees & Slippage","Final Net PnL"],datasets:[{
-    label:SYM(),data:[m.gross_pnl*fx,-m.total_fees*fx,m.net_pnl*fx],
-    backgroundColor:[m.gross_pnl>=0?"#10b981":"#ef4444","#f59e0b",m.net_pnl>=0?"#38bdf8":"#ef4444"]
-  }]},options:{...baseOpts,plugins:{legend:{display:false}}}});
-
-  $("lsBox").innerHTML=`<div class="kcard" style="flex:1;padding:8px"><strong>Longs (${m.long_stats.n})</strong> • Win ${m.long_stats.wr}% • <span class="${cls(m.long_stats.pnl)}">${fmtM(m.long_stats.pnl)}</span></div>
-    <div class="kcard" style="flex:1;padding:8px"><strong>Shorts (${m.short_stats.n})</strong> • Win ${m.short_stats.wr}% • <span class="${cls(m.short_stats.pnl)}">${fmtM(m.short_stats.pnl)}</span></div>`;
-
+  mkChart("allChart",{type:"line",data:{labels:lbl,datasets:Object.values(DATA.strategies).map((st,idx)=>({label:st.name,data:(st.equity_curve||[]).map(p=>p.eq*fx),borderColor:cols[idx%cols.length],pointRadius:0,borderWidth:st.key===ACTIVE_KEY?2.8:1.4}))},options:baseOpts});
+  mkChart("feeChart",{type:"bar",data:{labels:["Gross","Fees","Funding","Slippage","Net PnL"],datasets:[{label:SYM(),data:[m.gross_pnl*fx,-m.total_fees*fx,m.total_funding*fx,-m.stop_slippage_usd*fx,m.net_pnl*fx],backgroundColor:[m.gross_pnl>=0?"#10b981":"#ef4444","#f59e0b",m.total_funding>=0?"#10b981":"#f97316","#f43f5e",m.net_pnl>=0?"#38bdf8":"#ef4444"]}]},options:{...baseOpts,plugins:{legend:{display:false}}}});
+  $("lsBox").innerHTML=`<div class="kcard" style="flex:1;padding:8px"><strong>Longs (${m.long_stats.n})</strong> • Win ${m.long_stats.wr}% • <span class="${cls(m.long_stats.pnl)}">${fmtM(m.long_stats.pnl)}</span></div><div class="kcard" style="flex:1;padding:8px"><strong>Shorts (${m.short_stats.n})</strong> • Win ${m.short_stats.wr}% • <span class="${cls(m.short_stats.pnl)}">${fmtM(m.short_stats.pnl)}</span></div>`;
   const rets=s.trade_rets||[], bins=[-3,-2,-1.5,-1,-0.5,0,0.5,1,1.5,2,3], cnts=new Array(bins.length-1).fill(0);
   rets.forEach(r=>{for(let j=0;j<bins.length-1;j++){if((r>=bins[j]&&r<bins[j+1])||(j===0&&r<bins[0])||(j===bins.length-2&&r>=bins[bins.length-1])){cnts[j]++;break;}}});
   mkChart("histChart",{type:"bar",data:{labels:bins.slice(0,-1).map((b,j)=>`${b}..${bins[j+1]}%`),datasets:[{label:"Trades",data:cnts,backgroundColor:bins.slice(0,-1).map(b=>b>=0?"#10b981":"#ef4444")}]},options:{...baseOpts,plugins:{legend:{display:false}}}});
-
   const hp=s.hourly_pnl||new Array(24).fill(0);
   mkChart("hourChart",{type:"bar",data:{labels:Array.from({length:24},(_,h)=>String(h).padStart(2,"0")+":00"),datasets:[{label:"Net PnL",data:hp.map(v=>v*fx),backgroundColor:hp.map(v=>v>=0?"#10b981":"#ef4444")}]},options:{...baseOpts,plugins:{legend:{display:false}}}});
-
   renderTrades();
 }
 
@@ -637,9 +787,10 @@ function renderTrades(){
   const list=(s.trades||[]).filter(t=>flt==="ALL"||(flt==="WIN"&&t.net>0)||(flt==="LOSS"&&t.net<=0)||flt===t.side);
   $("tradeBody").innerHTML=list.slice().reverse().map(t=>`<tr>
     <td>${t.id}</td><td>${t.entry_ist}</td><td><span class="pill ${t.side==='LONG'?'p-green':'p-red'}">${t.side}</span></td>
-    <td>${t.entry_px}</td><td>${t.exit_px}</td><td>${t.exit_reason}</td><td>${t.hold_min}m</td>
-    <td class="${cls(t.gross)}">${fmtM(t.gross)}</td><td>${fmtM(t.fee)}</td><td class="${cls(t.net)}">${fmtM(t.net)}</td>
-    <td><button class="btn btn-s" style="padding:3px 8px" onclick="inspectTrade(${t.id})">Inspect</button></td></tr>`).join("")||'<tr><td colspan="11" style="text-align:center;color:var(--mut)">No trades match this filter.</td></tr>';
+    <td>${t.qty}</td><td>${t.entry_px}</td><td>${t.exit_px}</td><td>${t.exit_reason}</td><td>${t.hold_min}m</td>
+    <td class="${cls(t.gross)}">${fmtM(t.gross)}</td><td class="neg">-${fmtM(t.fee)}</td><td class="${cls(t.funding)}">${fmtM(t.funding)}</td>
+    <td class="neg">-${fmtM(t.slip_usd)}</td><td class="${cls(t.net)}">${fmtM(t.net)}</td>
+    <td><button class="btn btn-s" style="padding:3px 8px" onclick="inspectTrade(${t.id})">Inspect</button></td></tr>`).join("")||'<tr><td colspan="14" style="text-align:center;color:var(--mut)">No trades match this filter.</td></tr>';
 }
 
 window.inspectTrade=async id=>{
@@ -647,420 +798,73 @@ window.inspectTrade=async id=>{
     const s=DATA.strategies[ACTIVE_KEY], t=s.trades.find(x=>x.id===id); if(!t)return;
     $("inspectCard").style.display="block";$("inspectCard").scrollIntoView({behavior:"smooth"});
     $("inspectTitle").textContent=`Trade #${t.id} • ${t.side} ${DATA.symbol} (${t.entry_ist} → ${t.exit_ist} IST) • Net ${fmtM(t.net)}`;
-    $("inspectReason").textContent=`Why this trade fired: ${t.reason} | Exited via ${t.exit_reason} after ${t.hold_min}m.`;
-    const w=await safeJson(await fetch(`/api/orderflow/trade-chart?symbol=${DATA.symbol}&entry_ts=${t.entry_ts}&exit_ts=${t.exit_ts}&tf_min=${DATA.tf_min||60}&source=${DATA.source||"fast_1m"}`));
+    $("inspectReason").textContent=`Why it fired: ${t.reason} | Exit: ${t.exit_reason} (${t.hold_min}m) | Fee ${fmtM(-t.fee)} | Funding ${fmtM(t.funding)} | Slip ${fmtM(-t.slip_usd)}`;
+    const w=await safeJson(await fetch(`/api/orderflow/trade-chart?symbol=${DATA.symbol}&entry_ts=${t.entry_ts}&exit_ts=${t.exit_ts}&tf_min=${DATA.tf_min||60}`));
     $("candleBox").innerHTML="";$("deltaBox").innerHTML="";
     if(typeof LightweightCharts==="undefined"){showErr("LightweightCharts library failed to load");return;}
     const opt={layout:{background:{color:"#0b0f19"},textColor:"#94a3b8"},grid:{vertLines:{color:"#1b2436"},horzLines:{color:"#1b2436"}},timeScale:{timeVisible:true,secondsVisible:false}};
     const c1=LightweightCharts.createChart($("candleBox"),{...opt,width:$("candleBox").clientWidth||900,height:290});
     const cs=c1.addCandlestickSeries({upColor:"#10b981",downColor:"#ef4444",borderVisible:false,wickUpColor:"#10b981",wickDownColor:"#ef4444"});
     cs.setData(w.candles.map(c=>({time:c.time,open:c.open,high:c.high,low:c.low,close:c.close})));
-    const vw=c1.addLineSeries({color:"#38bdf8",lineWidth:1.5,title:"VWAP"});
-    vw.setData(w.candles.map(c=>({time:c.time,value:c.vwap})));
+    c1.addLineSeries({color:"#38bdf8",lineWidth:1.5,title:"VWAP"}).setData(w.candles.map(c=>({time:c.time,value:c.vwap})));
     cs.createPriceLine({price:t.entry_px,color:"#38bdf8",lineWidth:1,title:"ENTRY"});
     cs.createPriceLine({price:t.tp,color:"#10b981",lineWidth:1,lineStyle:2,title:"TP"});
     cs.createPriceLine({price:t.sl,color:"#ef4444",lineWidth:1,lineStyle:2,title:"SL"});
-    if(w.pvp){
-      cs.createPriceLine({price:w.pvp.vah,color:"#f59e0b",lineWidth:1,lineStyle:3,title:"pVAH"});
-      cs.createPriceLine({price:w.pvp.poc,color:"#a855f7",lineWidth:1,lineStyle:3,title:"pPOC"});
-      cs.createPriceLine({price:w.pvp.val,color:"#f59e0b",lineWidth:1,lineStyle:3,title:"pVAL"});
-    }
-    const snapTime=rawT=>{
-      if(!w.candles.length)return rawT;
-      let best=w.candles[0].time;
-      for(const c of w.candles){if(c.time<=rawT)best=c.time; else break;}
-      return best;
-    };
-    const m1=snapTime(t.entry_ts+19800), m2=snapTime(t.exit_ts+19800);
-    const markers=[
-      {time:m1,position:t.side==="LONG"?"belowBar":"aboveBar",color:"#38bdf8",shape:t.side==="LONG"?"arrowUp":"arrowDown",text:t.side},
-      {time:m2,position:"aboveBar",color:t.net>=0?"#10b981":"#ef4444",shape:"circle",text:t.exit_reason}
-    ].sort((a,b)=>a.time-b.time);
-    cs.setMarkers(markers);
+    if(w.pvp){cs.createPriceLine({price:w.pvp.vah,color:"#f59e0b",lineWidth:1,lineStyle:3,title:"pVAH"});cs.createPriceLine({price:w.pvp.poc,color:"#a855f7",lineWidth:1,lineStyle:3,title:"pPOC"});cs.createPriceLine({price:w.pvp.val,color:"#f59e0b",lineWidth:1,lineStyle:3,title:"pVAL"});}
+    const snapTime=rawT=>{if(!w.candles.length)return rawT;let best=w.candles[0].time;for(const c of w.candles){if(c.time<=rawT)best=c.time;else break;}return best;};
+    cs.setMarkers([{time:snapTime(t.entry_ts+19800),position:t.side==="LONG"?"belowBar":"aboveBar",color:"#38bdf8",shape:t.side==="LONG"?"arrowUp":"arrowDown",text:t.side},{time:snapTime(t.exit_ts+19800),position:"aboveBar",color:t.net>=0?"#10b981":"#ef4444",shape:"circle",text:t.exit_reason}].sort((a,b)=>a.time-b.time));
     c1.timeScale().fitContent();
     const c2=LightweightCharts.createChart($("deltaBox"),{...opt,width:$("deltaBox").clientWidth||900,height:110});
-    const hs=c2.addHistogramSeries();
-    hs.setData(w.candles.map(c=>({time:c.time,value:c.delta,color:c.delta>=0?"#10b981":"#ef4444"})));
+    c2.addHistogramSeries().setData(w.candles.map(c=>({time:c.time,value:c.delta,color:c.delta>=0?"#10b981":"#ef4444"})));
     c2.timeScale().fitContent();
   }catch(e){showErr(e.message);}
 };
 
-async function pollOpt(){
-  try{
-    const r=await safeJson(await fetch("/api/orderflow/optimize/status"));
-    $("optStatus").textContent=r.msg||"";
-    if(r.running){
-      $("optBtn").disabled=true;
-      $("optStopBtn").style.display="inline-block";
-      $("optSummaryPill").className="pill p-blue";
-      $("optSummaryPill").textContent="Discovering...";
-      $("optBar").style.display="block";
-      $("optFill").style.width=(r.total?Math.min(99,Math.round(100*r.done/r.total)):5)+"%";
-      if(!OPT_POLL)OPT_POLL=setInterval(pollOpt,1200);
-    }else{
-      $("optBtn").disabled=false;
-      $("optStopBtn").style.display="none";
-      if(OPT_POLL){clearInterval(OPT_POLL);OPT_POLL=null;$("optFill").style.width="100%";setTimeout(()=>$("optBar").style.display="none",1200);}
-      if(r.error){
-        $("optSummaryPill").className="pill p-red";
-        $("optSummaryPill").textContent="Stopped / Error";
-      }else if(r.result && r.result.ok){
-        OPT_RES=r.result;
-        renderOptResult(OPT_RES);
-      }
-    }
-  }catch(e){showErr(e.message);}
-}
-
-$("optBtn").onclick=async()=>{
-  showErr("");
-  $("optBtn").disabled=true;
-  $("optStatus").textContent="Launching 3-stage autonomous discovery...";
-  try{
-    const ddVal=$("optDdCap").value.trim();
-    await safeJson(await fetch("/api/orderflow/optimize",{
-      method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({
-        symbol:$("sym").value,source:$("src").value,days:+$("days").value,
-        capital:+$("cap").value,risk_pct:+$("risk").value,leverage:+$("lev").value,
-        fee_rt:+$("fee").value,profile:$("optProfile").value,
-        max_dd_cap:ddVal===""?null:+ddVal,
-        auto_risk:$("optAutoRisk").checked,
-        use_wfo:$("optWfo").checked
-      })
-    }));
-    pollOpt();
-  }catch(e){
-    $("optBtn").disabled=false;
-    showErr(e.message);
-  }
-};
-
-$("optStopBtn").onclick=async()=>{
-  await fetch("/api/orderflow/optimize/cancel",{method:"POST"});
-};
-
-function renderOptResult(res){
-  $("optTableWrap").style.display="block";
-  const oosCount=res.strategies.filter(s=>s.best&&s.best.wfo_status==="OOS Verified").length;
-  $("optSummaryPill").className=oosCount>0?"pill p-green":"pill p-amber";
-  $("optSummaryPill").textContent=`${oosCount}/${res.strategies.length} OOS Verified • ${res.total_evals} runs in ${res.elapsed_sec}s`;
-
-  if(res.portfolio){
-    const pf=res.portfolio;
-    $("portBox").style.display="block";
-    $("portBox").innerHTML=`<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
-      <div>
-        <strong style="color:var(--grn);font-size:13px">Auto-Combined Multi-Strategy Order Flow Portfolio (${pf.strategy_count} OOS-Verified Strategies)</strong>
-        <div style="font-size:11px;color:var(--mut)">Combining uncorrelated winners (${pf.included.join(" + ")}) reduces drawdown while lifting stability.</div>
-      </div>
-      <div style="display:flex;gap:14px;font-size:12px;flex-wrap:wrap">
-        <span>Net PnL: <strong class="${cls(pf.net_pnl)}">${fmtM(pf.net_pnl)} (${pf.net_ret_pct}%)</strong></span>
-        <span>CAGR: <strong class="${cls(pf.cagr_pct)}">${pf.cagr_pct}%</strong></span>
-        <span>Max DD: <strong class="neg">-${pf.max_dd_pct}%</strong></span>
-        <span>Sharpe: <strong class="${cls(pf.sharpe)}">${pf.sharpe}</strong></span>
-        <span>Calmar: <strong class="${cls(pf.calmar)}">${pf.calmar}</strong></span>
-      </div>
-    </div>`;
-  }else{
-    $("portBox").style.display="none";
-  }
-
-  $("optBody").innerHTML=res.strategies.map((s,idx)=>{
-    const b=s.best, p=b.params, m=b.metrics, oos=b.oos_metrics;
-    const tfLbl=p.tf_min>=60?`${p.tf_min/60}H`:`${p.tf_min}m`;
-    const setupStr=`<strong>${tfLbl}</strong> | ${p.direction} | Risk <strong>${p.risk_pct}%</strong> | SL ${p.sl_mult} | TP ${p.tp_mult} | Vol ${p.vol_mult} | CD ${p.cooldown} | ${p.use_trail?"Trail ON":"Trail OFF"}`;
-    let oosHtml=`<span class="pill p-muted">${b.wfo_status}</span>`;
-    if(oos){
-      const oCls=b.wfo_status==="OOS Verified"?"p-green":(b.wfo_status==="Overfit Risk"?"p-red":"p-amber");
-      oosHtml=`<span class="pill ${oCls}">${b.wfo_status}</span><div style="font-size:10px;color:var(--mut)">Sh ${oos.sharpe} • ${fmtM(oos.net_pnl)}</div>`;
-    }
-    const platCls=s.plateau_pct>=75?"pos":(s.plateau_pct<50?"neg":"");
-    return `<tr>
-      <td><strong>${s.name}</strong><div style="font-size:11px;color:var(--mut)">${s.group} • ${s.style}</div></td>
-      <td><span class="pill p-${s.grade_color}">${s.grade}</span></td>
-      <td style="text-align:left;font-size:11px">${setupStr}</td>
-      <td class="${platCls}">${s.plateau_pct}%</td>
-      <td>${m.trades}</td>
-      <td>${m.win_rate}%</td>
-      <td class="${cls(m.cagr_pct)}">${m.cagr_pct}%</td>
-      <td class="neg">-${m.max_dd_pct}%</td>
-      <td class="${cls(m.sharpe)}">${m.sharpe}</td>
-      <td class="${cls(m.calmar)}">${m.calmar}</td>
-      <td>${oosHtml}</td>
-      <td style="display:flex;gap:4px;justify-content:flex-end">
-        <button class="btn btn-p" style="padding:4px 8px;font-size:11px" onclick="applyOptSetup(${idx})">Inspect</button>
-        <button class="btn btn-g" style="padding:4px 8px;font-size:11px" onclick="deployOptToAlgo(${idx})" title="Promote exact winning setup + backtest baseline to Live Algo Control Center">Deploy Live</button>
-      </td>
-    </tr>`;
-  }).join("");
-}
-
-window.applyOptSetup=async idx=>{
+// --- DEPLOY LIVE ALGO (TICK-VERIFIED BASELINE ONLY!) ---
+window.deployOptToAlgo=async idx=>{
   if(!OPT_RES)return;
-  const s=OPT_RES.strategies[idx];
-  if(!s||!s.best)return;
-  const p=s.best.params;
-  $("tf").value=String(p.tf_min);
-  $("risk").value=String(p.risk_pct);
-  $("dir").value=String(p.direction||"BOTH");
-  $("slm").value=String(p.sl_mult);
-  $("tpm").value=String(p.tp_mult);
-  $("volm").value=String(p.vol_mult);
-  $("cd").value=String(p.cooldown);
-  $("trail").checked=!!p.use_trail;
-  $("sigThresh").value=(p.sig_thresh!==undefined && p.sig_thresh!==null)?String(p.sig_thresh):"";
-  await executeBacktest(s.key,"detailSec");
-};
-
-
-let TICK_SYNC_POLL=null, TICK_RUN_POLL=null, TICK_RES=null;
-
-async function loadTickSsdStatus(){
+  const s=OPT_RES.strategies[idx]; if(!s||!s.best)return;
+  const p=s.best.params, m=s.best.metrics;
+  const autoStart=confirm(`Promote TICK-VERIFIED "${s.name}" (${OPT_RES.symbol} ${p.tf_min}m, DSR ${m.dsr_pct}%, ${m.trades} trades) to Algo Control Center?\n\nOK = Start RUNNING now | Cancel = Save as PAUSED.`);
   try{
-    const r=await safeJson(await fetch("/api/orderflow/ticks/status"));
-    const sym=$("sym").value;
-    const c=(r.symbols&&r.symbols[sym])||{days:0,size_gb:0};
-    const modeTag=c.merged?`${c.sweep_collapsed?"LOSSLESS SWEEP 1-File":"MERGED 1-File"} • ${(c.rows/1e6).toFixed(1)}M ticks`:"Daily Files";
-    $("tickSsdBadge").textContent=c.days
-      ? `VM SSD [${sym} • ${modeTag}]: ${c.days}d (${c.size_gb} GB • ${c.start} → ${c.end}) | ${r.merged_coins||0}/10 Merged (${r.total_ticks_gb||0} GB) | VM Free: ${r.free_disk_gb} GB`
-      : `VM SSD [${sym}]: Not pulled yet (${r.merged_coins||0}/10 coins on SSD • ${r.total_ticks_gb||0} GB) | VM Free: ${r.free_disk_gb} GB`;
-    const s=r.sync||{};
-    if(s.running){
-      $("tickSyncBtn").disabled=true; if($("tickSyncAllBtn"))$("tickSyncAllBtn").disabled=true;
-      $("tickRunStatus").textContent=s.msg||"Syncing ticks...";
-      $("tickBar").style.display="block";
-      $("tickFill").style.width=(s.total_files?Math.min(99,Math.round(100*s.done_files/s.total_files)):5)+"%";
-      if(!TICK_SYNC_POLL)TICK_SYNC_POLL=setInterval(loadTickSsdStatus,2000);
-    }else{
-      $("tickSyncBtn").disabled=false; if($("tickSyncAllBtn"))$("tickSyncAllBtn").disabled=false;
-      if(TICK_SYNC_POLL){
-        clearInterval(TICK_SYNC_POLL);TICK_SYNC_POLL=null;
-        $("tickFill").style.width="100%";
-        setTimeout(()=>{if(!TICK_RUN_POLL)$("tickBar").style.display="none";},1200);
-        if(s.error)showErr(s.error);
-        else if(s.msg)$("tickRunStatus").textContent=s.msg;
-      }
-    }
-  }catch(e){showErr(e.message);}
-}
-
-$("tickSyncBtn").onclick=async()=>{
-  showErr("");
-  $("tickSyncBtn").disabled=true; if($("tickSyncAllBtn"))$("tickSyncAllBtn").disabled=true;
-  $("tickRunStatus").textContent="Starting raw tick sync from 5 TB Google Drive to VM SSD...";
-  try{
-    await safeJson(await fetch("/api/orderflow/ticks/sync",{
-      method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({symbol:$("sym").value,remote:"gdrive5tb"})
-    }));
-    loadTickSsdStatus();
-  }catch(e){$("tickSyncBtn").disabled=false; if($("tickSyncAllBtn"))$("tickSyncAllBtn").disabled=false;showErr(e.message);}
-};
-
-
-$("tickSyncAllBtn").onclick=async()=>{
-  if(!confirm("Pull & merge ALL 10 coins (~6 GB total) from your 5 TB Drive onto your VM SSD in the background?"))return;
-  showErr("");
-  $("tickSyncBtn").disabled=true;
-  $("tickSyncAllBtn").disabled=true;
-  $("tickRunStatus").textContent="Starting background pull & 1-file merge for all 10 coins (~6 GB)...";
-  try{
-    await safeJson(await fetch("/api/orderflow/ticks/sync",{
-      method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({symbol:"ALL",remote:"gdrive5tb"})
-    }));
-    loadTickSsdStatus();
-  }catch(e){$("tickSyncBtn").disabled=false;$("tickSyncAllBtn").disabled=false;showErr(e.message);}
-};
-
-$("tickClearBtn").onclick=async()=>{
-  const sym=$("sym").value;
-  if(!confirm(`Remove local VM SSD raw tick cache for ${sym}? (Your 5 TB Google Drive archive is NOT touched.)`))return;
-  showErr("");
-  try{
-    const r=await safeJson(await fetch("/api/orderflow/ticks/clear",{
-      method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({symbol:sym})
-    }));
-    $("tickRunStatus").textContent=`Cleared ${r.removed_files} raw tick files for ${sym} from VM SSD.`;
-    loadTickSsdStatus();
-  }catch(e){showErr(e.message);}
-};
-
-function renderTickComparison(res){
-  if(!res||!res.comparison)return;
-  $("tickCmpWrap").style.display="block";
-  $("tickRunPill").className="pill p-green";
-  $("tickRunPill").textContent=`${(res.ticks_processed/1e6).toFixed(1)}M Ticks • ${res.elapsed_sec}s (${res.tick_mode})`;
-  $("tickCmpBody").innerHTML=res.comparison.map(r=>{
-    const ec=r.exit_counts||{};
-    const exStr=`${ec.TP||0} / ${ec["TRAIL/BE"]||0} / ${ec.SL||0} / ${ec.TIME||0}`;
-    return `<tr class="click" onclick="selectStrat('${r.key}');$('detailSec').scrollIntoView({behavior:'smooth'})">
-      <td><strong>${r.name}</strong></td>
-      <td>${r.candle_trades} → <strong>${r.tick_trades}</strong></td>
-      <td>${r.candle_wr}% → <strong>${r.tick_wr}%</strong></td>
-      <td class="${cls(r.candle_pnl)}">${fmtM(r.candle_pnl)}</td>
-      <td class="${cls(r.tick_pnl)}">${fmtM(r.tick_pnl)}</td>
-      <td class="${cls(r.pnl_diff)}">${r.pnl_diff>=0?"+":""}${fmtM(r.pnl_diff)}</td>
-      <td class="neg">-${r.candle_dd}% → -${r.tick_dd}%</td>
-      <td class="${cls(r.tick_sharpe)}">${r.candle_sharpe} → <strong>${r.tick_sharpe}</strong></td>
-      <td class="neg">${fmtM(-r.stop_slippage_usd)}</td>
-      <td style="font-size:11px;color:var(--mut)">${exStr}</td>
-    </tr>`;
-  }).join("");
-}
-
-async function pollTickBacktest(loadIntoMain=false){
-  try{
-    const r=await safeJson(await fetch("/api/orderflow/tick-backtest/status"));
-    if(r.msg)$("tickRunStatus").textContent=r.msg;
-    if(r.running){
-      $("tickRunBtn").disabled=true;
-      $("tickStopBtn").style.display="inline-block";
-      $("tickRunPill").className="pill p-blue";
-      $("tickRunPill").textContent=`Replaying ${(r.ticks_processed/1e6).toFixed(1)}M ticks...`;
-      $("tickBar").style.display="block";
-      $("tickFill").style.width=(r.total_days?Math.min(99,Math.round(100*r.done_days/r.total_days)):5)+"%";
-      if(!TICK_RUN_POLL)TICK_RUN_POLL=setInterval(()=>pollTickBacktest(true),1500);
-    }else{
-      $("tickRunBtn").disabled=false;
-      $("tickStopBtn").style.display="none";
-      const wasPolling=!!TICK_RUN_POLL;
-      if(TICK_RUN_POLL){
-        clearInterval(TICK_RUN_POLL);TICK_RUN_POLL=null;
-        $("tickFill").style.width="100%";
-        setTimeout(()=>$("tickBar").style.display="none",1200);
-      }
-      if(r.error){
-        $("tickRunPill").className="pill p-red";
-        $("tickRunPill").textContent="Stopped / Error";
-        if(wasPolling)showErr(r.error);
-      }else if(r.result && r.result.ok){
-        TICK_RES=r.result;
-        renderTickComparison(TICK_RES);
-        if(loadIntoMain || wasPolling){
-          DATA=TICK_RES;
-          const keys=Object.keys(DATA.strategies);
-          ACTIVE_KEY=keys.sort((a,b)=>DATA.strategies[b].metrics.net_pnl-DATA.strategies[a].metrics.net_pnl)[0];
-          renderAll();
-        }
-      }
-    }
-  }catch(e){showErr(e.message);}
-}
-
-$("tickRunBtn").onclick=async()=>{
-  showErr("");
-  $("tickRunBtn").disabled=true;
-  $("tickRunStatus").textContent="Launching full millisecond tick-by-tick backtest...";
-  try{
-    await safeJson(await fetch("/api/orderflow/tick-backtest",{
+    const res=await safeJson(await fetch("/api/bybit-paper/algo/deploy-from-backtest",{
       method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({
-        symbol:$("sym").value,
-        days:+$("days").value,
-        tf_min:+$("tf").value,
-        tick_mode:$("tickMode").value,
-        strategy:$("tickStrat").value,
-        capital:+$("cap").value,
-        risk_pct:+$("risk").value,
-        leverage:+$("lev").value,
-        fee_rt:+$("fee").value,
-        direction:$("dir").value,
-        sl_mult:+$("slm").value,
-        tp_mult:+$("tpm").value,
-        vol_mult:+$("volm").value,
-        cooldown:+$("cd").value,
-        use_trail:$("trail").checked,
-        sig_thresh:$("sigThresh").value===""?null:+$("sigThresh").value,
-        auto_fetch_cleanup:$("tickZeroSsd").checked
+        symbol:OPT_RES.symbol,symbols:[OPT_RES.symbol],strategy_key:s.key,source:"tick",
+        tf_min:p.tf_min,entry_mode:"CANDLE_CLOSE",direction:p.direction||"BOTH",
+        sl_mult:p.sl_mult,tp_mult:p.tp_mult,vol_mult:p.vol_mult,cooldown:p.cooldown,
+        sig_thresh:p.sig_thresh,use_be_trail:!!p.use_trail,risk_pct:p.risk_pct,
+        leverage:+$("lev").value||2,auto_start:autoStart,
+        backtest_baseline:{trades:m.trades,win_rate:m.win_rate,expectancy:m.expectancy,total_fees:m.total_fees,max_dd_pct:m.max_dd_pct,sharpe:m.sharpe,net_pnl:m.net_pnl,avg_hold_min:m.avg_hold_min||null}
       })
     }));
-    pollTickBacktest(true);
-  }catch(e){$("tickRunBtn").disabled=false;showErr(e.message);}
+    alert(`Deployed "${res.algo.name}" (${res.algo.status}) with tick-verified baseline to Algo Control Center!`);
+  }catch(e){showErr("Deploy failed: "+e.message);}
 };
 
-$("tickStopBtn").onclick=async()=>{
-  await fetch("/api/orderflow/tick-backtest/cancel",{method:"POST"});
+window.deployActiveToAlgo=async()=>{
+  if(!DATA||!DATA.strategies||!DATA.strategies[ACTIVE_KEY])return;
+  const s=DATA.strategies[ACTIVE_KEY], m=s.metrics;
+  const autoStart=confirm(`Promote TICK-VERIFIED "${s.name}" (${DATA.symbol} ${DATA.tf_min}m) to Algo Control Center?\n\nOK = Start RUNNING now | Cancel = Save as PAUSED.`);
+  try{
+    const res=await safeJson(await fetch("/api/bybit-paper/algo/deploy-from-backtest",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({
+        symbol:DATA.symbol,symbols:[DATA.symbol],strategy_key:s.key,source:"tick",
+        tf_min:DATA.tf_min||+$("tf").value,entry_mode:"CANDLE_CLOSE",direction:$("dir").value,
+        sl_mult:+$("slm").value,tp_mult:+$("tpm").value,vol_mult:+$("volm").value,cooldown:+$("cd").value,
+        sig_thresh:$("sigThresh").value===""?null:+$("sigThresh").value,use_be_trail:$("trail").checked,
+        risk_pct:+$("risk").value,leverage:+$("lev").value||2,auto_start:autoStart,
+        backtest_baseline:{trades:m.trades,win_rate:m.win_rate,expectancy:m.expectancy,total_fees:m.total_fees,max_dd_pct:m.max_dd_pct,sharpe:m.sharpe,net_pnl:m.net_pnl,avg_hold_min:m.avg_hold_min}
+      })
+    }));
+    alert(`Deployed "${res.algo.name}" (${res.algo.status}) with tick-verified baseline to Algo Control Center!`);
+  }catch(e){showErr("Deploy failed: "+e.message);}
 };
 
 loadStatus();
+pollRun();
 pollOpt();
-loadTickSsdStatus();
-pollTickBacktest(false);
-
-window.deployOptToAlgo = async idx => {
-  if(!OPT_RES) return;
-  const s = OPT_RES.strategies[idx];
-  if(!s || !s.best) return;
-  const p = s.best.params, m = s.best.metrics;
-  const autoStart = confirm(`Promote "${s.name}" (${OPT_RES.symbol} ${p.tf_min}m) to Algo Control Center?\n\nClick OK to start RUNNING immediately, or Cancel to save as PAUSED (you can review & start on /bybit-paper).`);
-  try{
-    const res = await safeJson(await fetch("/api/bybit-paper/algo/deploy-from-backtest", {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({
-        symbol: OPT_RES.symbol,
-        symbols: [OPT_RES.symbol],
-        strategy_key: s.key,
-        source: OPT_RES.source,
-        tf_min: p.tf_min,
-        direction: p.direction || "BOTH",
-        sl_mult: p.sl_mult,
-        tp_mult: p.tp_mult,
-        vol_mult: p.vol_mult,
-        cooldown: p.cooldown,
-        sig_thresh: p.sig_thresh,
-        use_be_trail: !!p.use_trail,
-        risk_pct: p.risk_pct,
-        leverage: +$("lev").value || 3,
-        auto_start: autoStart,
-        backtest_baseline: {
-          trades: m.trades, win_rate: m.win_rate, expectancy: m.expectancy,
-          total_fees: m.total_fees, max_dd_pct: m.max_dd_pct,
-          sharpe: m.sharpe, net_pnl: m.net_pnl, avg_hold_min: m.avg_hold_min || null
-        }
-      })
-    }));
-    alert(`Deployed "${res.algo.name}" (${res.algo.status}) to Bybit Paper Algo Control Center!\n\nOpen "7. Bybit Paper Trading → Algo Control Center" to monitor live forward-test vs. backtest.`);
-  }catch(e){ showErr("Deploy failed: " + e.message); }
-};
-
-window.deployActiveToAlgo = async () => {
-  if(!DATA || !DATA.strategies || !DATA.strategies[ACTIVE_KEY]) return;
-  const s = DATA.strategies[ACTIVE_KEY], m = s.metrics;
-  const autoStart = confirm(`Promote "${s.name}" (${DATA.symbol} ${DATA.tf_min}m) with current settings to Algo Control Center?\n\nOK = Start RUNNING now | Cancel = Save as PAUSED.`);
-  try{
-    const res = await safeJson(await fetch("/api/bybit-paper/algo/deploy-from-backtest", {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({
-        symbol: DATA.symbol,
-        symbols: [DATA.symbol],
-        strategy_key: s.key,
-        source: DATA.source || "tick",
-        tf_min: DATA.tf_min || +$("tf").value,
-        entry_mode: DATA.tick_mode === "intrabar" ? "INTRABAR" : "CANDLE_CLOSE",
-        direction: $("dir").value,
-        sl_mult: +$("slm").value,
-        tp_mult: +$("tpm").value,
-        vol_mult: +$("volm").value,
-        cooldown: +$("cd").value,
-        sig_thresh: $("sigThresh").value === "" ? null : +$("sigThresh").value,
-        use_be_trail: $("trail").checked,
-        risk_pct: +$("risk").value,
-        leverage: +$("lev").value || 3,
-        auto_start: autoStart,
-        backtest_baseline: {
-          trades: m.trades, win_rate: m.win_rate, expectancy: m.expectancy,
-          total_fees: m.total_fees, max_dd_pct: m.max_dd_pct,
-          sharpe: m.sharpe, net_pnl: m.net_pnl, avg_hold_min: m.avg_hold_min
-        }
-      })
-    }));
-    alert(`Deployed "${res.algo.name}" (${res.algo.status}) to Algo Control Center!`);
-  }catch(e){ showErr("Deploy failed: " + e.message); }
-};
-
 </script>
 </body>
 </html>
