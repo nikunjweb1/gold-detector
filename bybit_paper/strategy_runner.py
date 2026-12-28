@@ -138,7 +138,7 @@ class LiveFootprintAggregator:
         self.ema_slow_p = max(21, 21 * self.bars_per_hr) if self.tf_min <= 60 else 21
 
     def seed_bars(self, hist_bars: List[Dict[str, Any]]):
-        """Seeds already-enriched historical bars (from orderflow.backtest_engine.load_bars or REST klines)."""
+        """Seeds enriched historical bars AND reconstructs current UTC day VWAP/band/VP state."""
         if not hist_bars:
             return
         self.bars = list(hist_bars[-400:])
@@ -146,6 +146,24 @@ class LiveFootprintAggregator:
         self.cur_day = last.get("day")
         self.cvd = float(last.get("cvd") or 0.0)
         self.prev_vp = last.get("pvp")
+        # Rebuild intraday VWAP accumulators & volume bins for the current UTC day (fixes restart skew!)
+        self.cum_pv = self.cum_v = self.cum_p2v = 0.0
+        self.day_bins = {}
+        self.day_hi = 0.0
+        self.day_lo = float("inf")
+        for b in self.bars:
+            if b.get("day") != self.cur_day:
+                continue
+            vol = float(b.get("vol") or 0.0)
+            h, l, c = float(b["h"]), float(b["l"]), float(b["c"])
+            typ_px = (h + l + c) / 3.0
+            self.cum_v += vol
+            self.cum_pv += typ_px * vol
+            self.cum_p2v += (typ_px * typ_px) * vol
+            self.day_hi = max(self.day_hi, h)
+            self.day_lo = min(self.day_lo, l)
+            b_px = math.floor(typ_px / self.bin_sz) * self.bin_sz
+            self.day_bins[b_px] = self.day_bins.get(b_px, 0.0) + vol
 
     def seed_from_rest_klines(self, klines: List[Dict[str, Any]]):
         """Builds warm indicator bars from Bybit REST klines when local footprint cache isn't present."""
