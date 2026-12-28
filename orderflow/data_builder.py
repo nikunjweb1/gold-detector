@@ -8,7 +8,10 @@ import threading
 import urllib.request
 import zipfile
 from datetime import date, datetime, timedelta, timezone
-import duckdb
+try:
+    import duckdb
+except ImportError:
+    duckdb = None
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 BARS_DIR = os.path.join(BASE_DIR, "cache", "bars")

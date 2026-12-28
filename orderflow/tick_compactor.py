@@ -27,7 +27,10 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-import duckdb
+try:
+    import duckdb
+except ImportError:
+    duckdb = None
 
 from orderflow.data_builder import BIN_MAP, MERGED_TICKS_DIR, TICKS_DIR, atomic_json_write
 
