@@ -97,6 +97,50 @@ class AutomatedMarketScanner:
         spread_penalty = min(spread_pct * 200.0, 25.0)
         return round(vol_score + delta_score - spread_penalty, 3)
 
+    def check_l2_orderflow_gate(self, symbol: str, side: str, depth: int = 15) -> Tuple[bool, str, float]:
+        """
+        Live L2 Order-Book Confirmation Gate (Bybit V5 orderbook.50):
+          - Computes top-N notional Order Book Imbalance (OBI) in [-1.0, +1.0].
+          - Vetoes entries firing directly into heavy opposing L2 pressure or a top-3 resting wall.
+        """
+        sym = symbol.upper()
+        try:
+            with self.market._lock:
+                ob = self.market.books.get(sym)
+                if ob is None:
+                    return False, "Missing L2 order book", 0.0
+                bids = ob.sorted_bids(depth)
+                asks = ob.sorted_asks(depth)
+        except Exception as exc:
+            return False, f"L2 read error: {exc}", 0.0
+
+        if len(bids) < 3 or len(asks) < 3:
+            return False, "Thin L2 depth (<3 levels)", 0.0
+
+        bid_val = sum(float(p) * float(q) for p, q in bids)
+        ask_val = sum(float(p) * float(q) for p, q in asks)
+        tot_val = bid_val + ask_val
+        if tot_val <= 0:
+            return False, "Zero L2 book notional", 0.0
+
+        obi = (bid_val - ask_val) / tot_val
+        top3_bid = sum(float(p) * float(q) for p, q in bids[:3])
+        top3_ask = sum(float(p) * float(q) for p, q in asks[:3])
+        side_u = str(side).upper()
+
+        if side_u == "LONG":
+            if obi < -0.22:
+                return False, f"L2 OBI bearish ({obi:+.2f})", obi
+            if top3_bid > 0 and (top3_ask / top3_bid) >= 3.2:
+                return False, f"Opposing ask wall ({top3_ask/top3_bid:.1f}x top3 bids)", obi
+        elif side_u == "SHORT":
+            if obi > 0.22:
+                return False, f"L2 OBI bullish ({obi:+.2f})", obi
+            if top3_ask > 0 and (top3_bid / top3_ask) >= 3.2:
+                return False, f"Opposing bid wall ({top3_bid/top3_ask:.1f}x top3 asks)", obi
+
+        return True, f"L2 OBI {obi:+.2f}", obi
+
     def ingest_trade(
         self,
         symbol: str,
@@ -135,7 +179,14 @@ class AutomatedMarketScanner:
                     cand = evaluate_strategy_on_bars(algo, sym, agg.bars, idx)
                     if cand is not None:
                         ok_suit, _, meta = self.check_symbol_suitability(sym, algo)
-                        cand.score = self.score_opportunity(cand, meta.get("spread_pct", 0.02))
+                        if not ok_suit:
+                            continue
+                        ok_l2, l2_msg, obi = self.check_l2_orderflow_gate(sym, cand.side)
+                        if not ok_l2:
+                            continue
+                        l2_bonus = (obi if cand.side == "LONG" else -obi) * 15.0
+                        cand.score = round(self.score_opportunity(cand, meta.get("spread_pct", 0.02)) + l2_bonus, 3)
+                        cand.reason = f"{cand.reason} [{l2_msg}]"
                         candidates.append(cand)
 
             # 2. Optional Intrabar Evaluation (throttled to once every 2s per algo/symbol/tf)
@@ -155,8 +206,14 @@ class AutomatedMarketScanner:
                         cand = evaluate_strategy_on_bars(algo, sym, temp_bars, len(temp_bars) - 1)
                         if cand is not None:
                             ok_suit, _, meta = self.check_symbol_suitability(sym, algo)
-                            cand.score = self.score_opportunity(cand, meta.get("spread_pct", 0.02))
-                            cand.reason = f"[INTRABAR] {cand.reason}"
+                            if not ok_suit:
+                                continue
+                            ok_l2, l2_msg, obi = self.check_l2_orderflow_gate(sym, cand.side)
+                            if not ok_l2:
+                                continue
+                            l2_bonus = (obi if cand.side == "LONG" else -obi) * 15.0
+                            cand.score = round(self.score_opportunity(cand, meta.get("spread_pct", 0.02)) + l2_bonus, 3)
+                            cand.reason = f"[INTRABAR] {cand.reason} [{l2_msg}]"
                             candidates.append(cand)
 
         if len(candidates) > 1:

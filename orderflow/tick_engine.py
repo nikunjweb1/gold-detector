@@ -665,10 +665,13 @@ def run_tick_backtest_sync(
             # Adversarial entry half-spread penalty (Market fill crosses spread)
             ent_px = raw_tick_px * (1.0 + side * half_spread)
             if custom_sl is not None and ((side == 1 and custom_sl < ent_px) or (side == -1 and custom_sl > ent_px)):
-                dist = max(abs(ent_px - custom_sl), ent_px * min_sl_pct)
+                raw_dist = abs(ent_px - custom_sl)
+                max_struct_dist = max(atr * max(sl_m * 1.35, 1.5), ent_px * min_sl_pct)
+                dist = max(min(raw_dist, max_struct_dist), ent_px * min_sl_pct)
             else:
                 dist = max(atr * sl_m, ent_px * min_sl_pct)
-            tp_dist = max(atr * tp_m, dist * 1.8)
+            dist = min(dist, ent_px * 0.025)
+            tp_dist = min(max(atr * tp_m, dist * 1.25), dist * 3.0)
             if fee_rt > 0 and (tp_dist / ent_px) < (fee_rt * 5.0):
                 return False
             sl = ent_px - side * dist
@@ -863,7 +866,7 @@ def run_tick_backtest_sync(
                     time.sleep(0.001)
     finally:
         con.close()
-        if auto_fetch_cleanup:
+        if fetched_ephemerally:
             try:
                 clear_local_ticks(sym)
             except Exception:

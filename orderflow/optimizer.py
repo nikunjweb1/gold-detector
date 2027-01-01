@@ -132,7 +132,7 @@ def _stage1_candidates(skey: str, tfs: List[int]) -> List[dict]:
     sig_vals = STRATEGY_SIG_GRID.get(skey, [0.15])
     cands = []
     for tf in tfs:
-        for sl, tp in ((0.8, 1.5), (1.0, 1.8), (1.3, 2.2), (1.6, 2.8)):
+        for sl, tp in ((0.7, 1.2), (0.9, 1.6), (1.1, 2.0), (1.3, 2.4)):
             for vol in (1.2, 1.6, 2.0):
                 for cd in (2, 5):
                     for tr in (True, False):
@@ -142,7 +142,7 @@ def _stage1_candidates(skey: str, tfs: List[int]) -> List[dict]:
                             "sig_thresh": sig_vals[0], "risk_pct": 1.0,
                         })
         if len(sig_vals) > 1:
-            for sl, tp in ((1.0, 1.8), (1.3, 2.4)):
+            for sl, tp in ((0.8, 1.4), (1.1, 2.0)):
                 for vol in (1.3, 1.8):
                     for tr in (True, False):
                         cands.append({
@@ -162,8 +162,8 @@ def _stage2_refinements(seed: dict, skey: str) -> List[dict]:
             if d_sl == 0.0 and d_tp == 0.0:
                 continue
             p = dict(base)
-            p["sl_mult"] = round(max(0.6, min(2.4, base["sl_mult"] + d_sl)), 2)
-            p["tp_mult"] = round(max(1.0, min(4.0, base["tp_mult"] + d_tp)), 2)
+            p["sl_mult"] = round(max(0.5, min(1.6, base["sl_mult"] + d_sl)), 2)
+            p["tp_mult"] = round(max(1.0, min(2.6, base["tp_mult"] + d_tp)), 2)
             refs.append(p)
     for v in (round(max(1.0, base["vol_mult"] - 0.25), 2), round(min(2.6, base["vol_mult"] + 0.25), 2)):
         p = dict(base); p["vol_mult"] = v; refs.append(p)
@@ -297,7 +297,7 @@ def run_optimization_sync(payload: Dict[str, Any]) -> Dict[str, Any]:
         if use_funding:
             funding_ts, funding_rates, fund_meta = load_funding_history(sym)
 
-        tfs = [15, 30, 60, 120, 240] if len(tick_dates) >= 90 else [5, 15, 30, 60, 120]
+        tfs = [5, 15, 30]  # Option A: Intraday order-flow timeframes only
         OPT_STATE["msg"] = f"Loading exact Bybit tick footprints for {sym} ({tick_start} -> {tick_end})..."
         bars_by_tf: Dict[int, list] = {}
         for tf in tfs:

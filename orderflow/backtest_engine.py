@@ -513,10 +513,13 @@ def simulate_strategy(
                 # Apply adverse entry half-spread penalty (realistic Market fill)
                 ent = bars[i + 1]["o"] * (1.0 + side * half_spread)
                 if custom_sl is not None and ((side == 1 and custom_sl < ent) or (side == -1 and custom_sl > ent)):
-                    dist = max(abs(ent - custom_sl), ent * min_sl_pct)
+                    raw_dist = abs(ent - custom_sl)
+                    max_struct_dist = max(b["atr"] * max(sl_m * 1.35, 1.5), ent * min_sl_pct)
+                    dist = max(min(raw_dist, max_struct_dist), ent * min_sl_pct)
                 else:
                     dist = max(b["atr"] * sl_m, ent * min_sl_pct)
-                tp_dist = max(b["atr"] * tp_m, dist * 1.8)
+                dist = min(dist, ent * 0.025)
+                tp_dist = min(max(b["atr"] * tp_m, dist * 1.25), dist * 3.0)
                 if fee_rt > 0 and (tp_dist / ent) < (fee_rt * 5.0):
                     pass
                 else:
