@@ -13,6 +13,7 @@ import tempfile
 
 # Ensure isolated temp data dir for tests
 os.environ["GD_DATA_DIR"] = tempfile.mkdtemp(prefix="gd_test_")
+os.environ["GD_PASSWORD"] = "test-only-password"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
@@ -29,6 +30,19 @@ from options.scanner import ROISessionTracker, _normalize_delta_margin_factor, c
 
 def run_tests() -> None:
     client = TestClient(app)
+
+    # 0. Nothing is reachable without logging in
+    assert client.get("/healthz").status_code == 200
+    assert client.get("/api/live/status").status_code == 401
+    assert client.post("/api/live/kill").status_code == 401
+    assert client.get("/", follow_redirects=False).status_code == 303
+    login = client.post(
+        "/login",
+        content="password=test-only-password",
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        follow_redirects=False,
+    )
+    assert login.status_code == 303
 
     # 1. HTML pages
     for route in ("/", "/paper", "/funding", "/funding-paper", "/live"):
@@ -197,7 +211,9 @@ def run_tests() -> None:
     # 6. Live Vault PIN & Kill Switch
     r_bad = client.post("/api/live/toggle", json={"pin": "0000", "options_live_enabled": True})
     assert r_bad.status_code == 403
-    r_ok = client.post("/api/live/keys", json={"pin": "1234", "delta_api_key": "dkey_123456", "bybit_api_key": "bkey_123456"})
+    keys_payload = {"pin": "1234", "delta_api_key": "dkey_123456", "bybit_api_key": "bkey_123456"}
+    assert client.post("/api/live/keys", json=keys_payload).status_code == 400  # default PIN must be changed
+    r_ok = client.post("/api/live/keys", json={**keys_payload, "new_pin": "test-pin-4829"})
     assert r_ok.status_code == 200
     assert "dke" in r_ok.json()["vault"]["delta_key_masked"]
     r_kill = client.post("/api/live/kill")

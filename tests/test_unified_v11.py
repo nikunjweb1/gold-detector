@@ -139,7 +139,7 @@ class TestUnifiedBacktestV11(unittest.TestCase):
                 "vol": 100.0 if i != 30 else 500.0, "delta": 5.0 if i != 30 else 200.0,
                 "cvd": i * 5.0, "vwap": o, "vwap_up": o + 500, "vwap_dn": o - 500,
                 "bi": 0 if i != 30 else 4, "si": 0, "sb": 0 if i != 30 else 1, "ss": 0,
-                "atr": 150.0, "vma": 100.0, "dabs": 10.0, "vpin": 0.2, "cvd_slope": 5.0,
+                "atr": 300.0, "vma": 100.0, "dabs": 10.0, "vpin": 0.2, "cvd_slope": 5.0,
                 "hi_sw": o + 500, "lo_sw": o - 500, "pvp": None, "ema_fast": o, "ema_slow": o - 10,
             })
         f_ts = [base + 32 * 3600 * 1]  # note seconds vs ms handled below

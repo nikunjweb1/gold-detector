@@ -5,56 +5,95 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+concurrency:
+  group: deploy-oracle
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
 jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
+
   deploy:
+    needs: checks
     runs-on: ubuntu-latest
     steps:
       - name: Deploy Modular Gold Detector v7
         uses: appleboy/ssh-action@v1.0.3
+        env:
+          SITE_PASSWORD: ${{ secrets.SITE_PASSWORD }}
         with:
           host: 129.203.83.110
           username: ubuntu
           key: ${{ secrets.SSH_KEY }}
+          envs: SITE_PASSWORD
           script: |
+            set -eu
+
+            # Stop here, leaving the running site untouched, if no password is set
+            if [ "${#SITE_PASSWORD}" -lt 12 ]; then
+              echo "Add a repository secret named SITE_PASSWORD (12+ characters). Nothing was changed."
+              exit 1
+            fi
+
             sudo apt-get update && sudo apt-get install -y python3-pip git curl psmisc
-            pip3 install fastapi uvicorn requests --break-system-packages
-            sudo iptables -I INPUT 1 -p tcp --dport 8000 -j ACCEPT
+            sudo iptables -C INPUT -p tcp --dport 8000 -j ACCEPT 2>/dev/null || sudo iptables -I INPUT 1 -p tcp --dport 8000 -j ACCEPT
             if command -v ufw >/dev/null 2>&1; then sudo ufw allow 8000/tcp || true; fi
 
             # Preserve all saved ledgers & configs in ~/data outside the code repo
             mkdir -p ~/data
+            chmod 700 ~/data
             for f in paper_ledger.json funding_ledger.json roi_stats.json live_vault.json runtime_config.json; do
               if [ -f ~/"$f" ] && [ ! -f ~/data/"$f" ]; then
                 cp ~/"$f" ~/data/"$f"
               fi
             done
 
-            rm -rf ~/gold-detector
-            git clone https://github.com/nikunjweb1/gold-detector.git ~/gold-detector
+            # Prepare and test the new version while the old one keeps running
+            rm -rf ~/gold-detector.new ~/gold-detector.old
+            git clone https://github.com/nikunjweb1/gold-detector.git ~/gold-detector.new
+            pip3 install -r ~/gold-detector.new/requirements.txt httpx --break-system-packages
+            GD_PAPER_DATA_DIR=/tmp/gd_ci_paper python3 ~/gold-detector.new/tests/test_suite.py
+            rm -rf /tmp/gd_ci_paper
 
-            # Run self-tests BEFORE restarting live server
-            GD_DATA_DIR=/tmp/gd_ci_test python3 ~/gold-detector/tests/test_suite.py
-            rm -rf /tmp/gd_ci_test
+            # Store the password where only the server user can read it
+            ( umask 077
+              escaped=$(printf '%s' "$SITE_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')
+              printf 'GD_PASSWORD="%s"\n' "$escaped" > ~/data/site.env )
 
+            printf "[Unit]\nDescription=Gold Detector v7 Modular Scanner\nAfter=network.target\n\n[Service]\nUser=ubuntu\nUMask=0077\nWorkingDirectory=/home/ubuntu/gold-detector\nEnvironment=GD_DATA_DIR=/home/ubuntu/data\nEnvironmentFile=/home/ubuntu/data/site.env\nExecStart=/usr/bin/python3 /home/ubuntu/gold-detector/main.py\nRestart=always\nRestartSec=3\n\n[Install]\nWantedBy=multi-user.target\n" | sudo tee /etc/systemd/system/scanner.service > /dev/null
+
+            # Swap in the new version
             sudo systemctl stop scanner || true
             sudo fuser -k 8000/tcp || true
             sleep 2
-
-            printf "[Unit]\nDescription=Gold Detector v7 Modular Scanner\nAfter=network.target\n\n[Service]\nUser=ubuntu\nWorkingDirectory=/home/ubuntu/gold-detector\nEnvironment=GD_DATA_DIR=/home/ubuntu/data\nExecStart=/usr/bin/python3 /home/ubuntu/gold-detector/main.py\nRestart=always\nRestartSec=3\n\n[Install]\nWantedBy=multi-user.target\n" | sudo tee /etc/systemd/system/scanner.service > /dev/null
+            if [ -d ~/gold-detector ]; then mv ~/gold-detector ~/gold-detector.old; fi
+            mv ~/gold-detector.new ~/gold-detector
 
             sudo systemctl daemon-reload
             sudo systemctl enable scanner
             sudo systemctl restart scanner
 
             echo "=== WAITING FOR SERVER ==="
-            for i in $(seq 1 10); do
-              if curl -fs http://localhost:8000 >/dev/null; then
+            for i in $(seq 1 15); do
+              if curl -fs http://localhost:8000/healthz >/dev/null; then
                 echo "Server is UP!"
+                rm -rf ~/gold-detector.old
                 sudo systemctl status scanner --no-pager || true
                 exit 0
               fi
               sleep 2
             done
-            sudo systemctl status scanner --no-pager || true
-            sudo journalctl -u scanner -n 30 --no-pager
+
+            echo "=== NEW VERSION FAILED TO START ==="
+            sudo journalctl -u scanner -n 30 --no-pager || true
+            if [ -d ~/gold-detector.old ]; then
+              echo "Restoring the previous version"
+              sudo systemctl stop scanner || true
+              rm -rf ~/gold-detector
+              mv ~/gold-detector.old ~/gold-detector
+              sudo systemctl restart scanner
+            fi
             exit 1

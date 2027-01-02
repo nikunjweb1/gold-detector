@@ -7,14 +7,35 @@ PIN-Protected Live Algo Trading Vault:
 """
 
 import hashlib
+import hmac
+import os
+import secrets
 import threading
 from typing import Any, Dict, List, Optional
 
-from config import atomic_save_json, ist_str, load_json, safe_float
+from auth import Lockout
+from config import atomic_save_json, data_path, ist_str, load_json, safe_float
+
+DEFAULT_PIN = "1234"
+MIN_PIN_LENGTH = 6
+PBKDF2_ITERATIONS = 200_000
 
 
 def _hash_pin(pin: str) -> str:
-    return hashlib.sha256(pin.strip().encode("utf-8")).hexdigest()
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", pin.strip().encode("utf-8"), salt, PBKDF2_ITERATIONS)
+    return f"pbkdf2${PBKDF2_ITERATIONS}${salt.hex()}${digest.hex()}"
+
+
+def _pin_matches(pin: str, stored: str) -> bool:
+    raw = pin.strip().encode("utf-8")
+    if stored.startswith("pbkdf2$"):
+        _, iterations, salt, expected = stored.split("$")
+        actual = hashlib.pbkdf2_hmac("sha256", raw, bytes.fromhex(salt), int(iterations)).hex()
+    else:  # legacy unsalted SHA-256
+        expected = stored
+        actual = hashlib.sha256(raw).hexdigest()
+    return hmac.compare_digest(actual, expected)
 
 
 def _mask_key(val: str) -> str:
@@ -30,15 +51,17 @@ class LiveVaultEngine:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.filename = "live_vault.json"
+        self.lockout = Lockout()
         self._load_or_init()
 
     def _load_or_init(self) -> None:
         saved = load_json(self.filename, None)
         if isinstance(saved, dict) and "pin_hash" in saved:
             self.data = saved
+            self._restrict_file()
         else:
             self.data = {
-                "pin_hash": _hash_pin("1234"),
+                "pin_hash": _hash_pin(DEFAULT_PIN),
                 "options_live_enabled": False,
                 "funding_live_enabled": False,
                 "max_trade_inr": 25000.0,
@@ -57,6 +80,28 @@ class LiveVaultEngine:
 
     def _save_locked(self) -> None:
         atomic_save_json(self.filename, self.data)
+        self._restrict_file()
+
+    def _restrict_file(self) -> None:
+        """API keys live in this file: readable by the server user only."""
+        path = data_path(self.filename)
+        if os.path.exists(path):
+            os.chmod(path, 0o600)
+
+    def _require_pin_locked(self, pin: str) -> None:
+        if self.lockout.is_locked("pin"):
+            raise PermissionError("Too many wrong PIN attempts. Try again in 15 minutes.")
+        stored = str(self.data.get("pin_hash") or "")
+        if not _pin_matches(str(pin or ""), stored):
+            self.lockout.fail("pin")
+            raise PermissionError("Invalid Vault PIN.")
+        self.lockout.clear("pin")
+        if not stored.startswith("pbkdf2$"):
+            self.data["pin_hash"] = _hash_pin(str(pin))
+            self._save_locked()
+
+    def _uses_default_pin_locked(self) -> bool:
+        return _pin_matches(DEFAULT_PIN, str(self.data.get("pin_hash") or ""))
 
     def _append_log_locked(self, event: str, detail: str) -> None:
         log: List[Dict[str, Any]] = self.data.setdefault("audit_log", [])
@@ -66,12 +111,20 @@ class LiveVaultEngine:
 
     def verify_pin(self, pin: str) -> bool:
         with self.lock:
-            return _hash_pin(str(pin or "")) == self.data.get("pin_hash")
+            try:
+                self._require_pin_locked(pin)
+            except PermissionError:
+                return False
+            return True
 
     def update_keys(self, pin: str, updates: Dict[str, Any]) -> Dict[str, Any]:
         with self.lock:
-            if _hash_pin(str(pin or "")) != self.data.get("pin_hash"):
-                raise PermissionError("Invalid Vault PIN.")
+            self._require_pin_locked(pin)
+            new_pin = str(updates.get("new_pin") or "").strip()
+            if new_pin and (len(new_pin) < MIN_PIN_LENGTH or new_pin == DEFAULT_PIN):
+                raise ValueError(f"The new PIN must have at least {MIN_PIN_LENGTH} characters.")
+            if not new_pin and self._uses_default_pin_locked():
+                raise ValueError("Set a new PIN in 'Change PIN' before saving anything. 1234 is not safe.")
             keys = self.data.setdefault("keys", {})
             for k in ("delta_api_key", "delta_api_secret", "bybit_api_key", "bybit_api_secret"):
                 val = str(updates.get(k) or "").strip()
@@ -81,19 +134,18 @@ class LiveVaultEngine:
                 self.data["max_trade_inr"] = max(1000.0, safe_float(updates["max_trade_inr"], 25000.0))
             if "max_daily_loss_inr" in updates and updates["max_daily_loss_inr"] is not None:
                 self.data["max_daily_loss_inr"] = max(1000.0, safe_float(updates["max_daily_loss_inr"], 10000.0))
-            if updates.get("new_pin"):
-                np = str(updates["new_pin"]).strip()
-                if len(np) >= 4:
-                    self.data["pin_hash"] = _hash_pin(np)
-                    self._append_log_locked("PIN_CHANGED", "Vault PIN updated.")
+            if new_pin:
+                self.data["pin_hash"] = _hash_pin(new_pin)
+                self._append_log_locked("PIN_CHANGED", "Vault PIN updated.")
             self._append_log_locked("KEYS_UPDATED", "API keys / safety caps saved.")
             self._save_locked()
             return self._public_snapshot_locked()
 
     def set_live_toggles(self, pin: str, options_live: Optional[bool], funding_live: Optional[bool]) -> Dict[str, Any]:
         with self.lock:
-            if _hash_pin(str(pin or "")) != self.data.get("pin_hash"):
-                raise PermissionError("Invalid Vault PIN.")
+            self._require_pin_locked(pin)
+            if (options_live or funding_live) and self._uses_default_pin_locked():
+                raise ValueError("Change the default PIN 1234 before enabling live trading.")
             keys = self.data.get("keys") or {}
             has_keys = bool(keys.get("delta_api_key") and keys.get("bybit_api_key"))
             if (options_live or funding_live) and not has_keys:

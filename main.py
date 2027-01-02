@@ -15,6 +15,7 @@ from fastapi import Body, FastAPI, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 import uvicorn
 
+from auth import SiteAuthMiddleware
 from config import get_bybit_worker_base, set_bybit_worker_base
 from funding.paper_engine import FUNDING_PAPER_ENGINE
 from funding.scanner import get_funding_scan
@@ -25,6 +26,7 @@ from orderflow.router import inject_orderflow_nav, router as orderflow_router
 from bybit_paper.router import router as bybit_paper_router
 
 app = FastAPI(title="Gold Detector v7 — Modular Arbitrage Platform")
+app.add_middleware(SiteAuthMiddleware)
 app.include_router(orderflow_router)
 app.include_router(bybit_paper_router)
 TEMPLATES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
@@ -73,7 +75,10 @@ def get_proxy_cfg() -> JSONResponse:
 
 @app.post("/api/config/proxy")
 def set_proxy_cfg(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
-    url = set_bybit_worker_base(str(payload.get("bybit_worker_url") or ""))
+    try:
+        url = set_bybit_worker_base(str(payload.get("bybit_worker_url") or ""))
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
     return JSONResponse({"bybit_worker_url": url})
 
 
@@ -219,6 +224,8 @@ def live_save_keys(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
         return JSONResponse({"vault": v})
     except PermissionError as exc:
         return JSONResponse(status_code=403, content={"detail": str(exc)})
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
 
 
 @app.post("/api/live/toggle")

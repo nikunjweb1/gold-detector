@@ -1,0 +1,44 @@
+name: Checks
+
+on:
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: "30 20 * * *"   # 02:00 IST every night
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+
+      - name: Serious code errors (blocks deploy)
+        run: ruff check --select E9,F63,F7,F82 .
+
+      - name: Page JavaScript syntax (blocks deploy)
+        run: python scripts/check_inline_js.py
+
+      - name: All tests (blocks deploy)
+        run: |
+          export GD_PAPER_DATA_DIR="$(mktemp -d)"
+          for t in tests/test_*.py; do
+            echo "=== $t"
+            python "$t"
+          done
+
+      - name: Type report (information only)
+        continue-on-error: true
+        run: mypy --ignore-missing-imports --explicit-package-bases bybit_paper funding options orderflow auth.py config.py live_vault.py
+
+      - name: Dependency security report (information only)
+        continue-on-error: true
+        run: pip-audit -r requirements.txt
