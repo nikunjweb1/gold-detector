@@ -299,6 +299,7 @@
         body: JSON.stringify({bybit_worker_url: url})
       });
       const data = await res.json();
+      if (!res.ok) return showToast("Not saved. The proxy URL must start with https://");
       showToast("Saved Bybit Proxy URL: " + (data.bybit_worker_url || "(Direct Fallback Mode)"));
       fetchScan();
     }

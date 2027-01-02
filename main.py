@@ -41,6 +41,11 @@ async def global_json_exception_handler(request: Request, exc: Exception) -> JSO
     return JSONResponse(status_code=500, content={"detail": str(exc), "path": str(request.url.path)})
 
 
+@app.get("/healthz")
+def healthz() -> JSONResponse:
+    return JSONResponse({"ok": True})
+
+
 @app.get("/", response_class=HTMLResponse)
 def index_page() -> HTMLResponse:
     return _render_html("scanner.html")
@@ -73,7 +78,10 @@ def get_proxy_cfg() -> JSONResponse:
 
 @app.post("/api/config/proxy")
 def set_proxy_cfg(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
-    url = set_bybit_worker_base(str(payload.get("bybit_worker_url") or ""))
+    try:
+        url = set_bybit_worker_base(str(payload.get("bybit_worker_url") or ""))
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
     return JSONResponse({"bybit_worker_url": url})
 
 
@@ -219,6 +227,8 @@ def live_save_keys(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
         return JSONResponse({"vault": v})
     except PermissionError as exc:
         return JSONResponse(status_code=403, content={"detail": str(exc)})
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
 
 
 @app.post("/api/live/toggle")

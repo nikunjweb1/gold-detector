@@ -197,7 +197,9 @@ def run_tests() -> None:
     # 6. Live Vault PIN & Kill Switch
     r_bad = client.post("/api/live/toggle", json={"pin": "0000", "options_live_enabled": True})
     assert r_bad.status_code == 403
-    r_ok = client.post("/api/live/keys", json={"pin": "1234", "delta_api_key": "dkey_123456", "bybit_api_key": "bkey_123456"})
+    keys_payload = {"pin": "1234", "delta_api_key": "dkey_123456", "bybit_api_key": "bkey_123456"}
+    assert client.post("/api/live/keys", json=keys_payload).status_code == 400  # default PIN must be changed
+    r_ok = client.post("/api/live/keys", json={**keys_payload, "new_pin": "test-pin-4829"})
     assert r_ok.status_code == 200
     assert "dke" in r_ok.json()["vault"]["delta_key_masked"]
     r_kill = client.post("/api/live/kill")

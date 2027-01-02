@@ -126,6 +126,8 @@ def set_bybit_worker_base(url: str) -> str:
     clean = str(url or "").strip().rstrip("/")
     if clean.endswith("/v5/market/tickers"):
         clean = clean[: -len("/v5/market/tickers")].rstrip("/")
+    if clean and not clean.startswith("https://"):
+        raise ValueError("Proxy URL must start with https://")
     with _RUNTIME_LOCK:
         _RUNTIME_CFG["bybit_worker_url"] = clean
         atomic_save_json("runtime_config.json", _RUNTIME_CFG)

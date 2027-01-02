@@ -46,7 +46,7 @@
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
         <div>
           <h2 style="margin:0 0 4px 0; font-size:18px;">PIN-Protected Live Execution Vault</h2>
-          <div style="font-size:13px; color:var(--muted);">Default PIN: <strong>1234</strong> — Save your Delta & Bybit API keys, set safety caps, or hit Kill Switch anytime.</div>
+          <div style="font-size:13px; color:var(--muted);">If your PIN is still 1234, change it first (6+ characters). Save your Delta & Bybit API keys, set safety caps, or hit Kill Switch anytime.</div>
         </div>
         <button class="red" style="font-size:15px; padding:12px 18px;" onclick="killSwitch()">🛑 EMERGENCY KILL SWITCH</button>
       </div>
@@ -57,7 +57,7 @@
       <div class="controls">
         <div>
           <label>Vault PIN</label>
-          <input type="password" id="vaultPin" placeholder="Enter PIN (default 1234)" style="width:160px;" />
+          <input type="password" id="vaultPin" placeholder="Enter PIN" style="width:160px;" />
         </div>
         <button id="optLiveBtn" class="green" onclick="toggleLive('options')">Options Live: OFF</button>
         <button id="fundLiveBtn" class="green" onclick="toggleLive('funding')">Funding Live: OFF</button>
@@ -75,7 +75,7 @@
       <div class="controls">
         <div><label>Max Trade (INR)</label><input type="number" id="maxTrade" value="25000" style="width:140px;" /></div>
         <div><label>Max Daily Loss (INR)</label><input type="number" id="maxLoss" value="10000" style="width:140px;" /></div>
-        <div><label>Change PIN (optional)</label><input type="password" id="newPin" placeholder="New 4+ digit PIN" style="width:150px;" /></div>
+        <div><label>Change PIN (optional)</label><input type="password" id="newPin" placeholder="New PIN, 6+ characters" style="width:150px;" /></div>
         <button onclick="saveKeys()">Save Keys & Caps</button>
       </div>
     </div>
@@ -129,7 +129,7 @@
     }
 
     async function saveKeys() {
-      const pin = document.getElementById("vaultPin").value || "1234";
+      const pin = document.getElementById("vaultPin").value;
       const res = await fetch("/api/live/keys", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
@@ -151,7 +151,7 @@
     }
 
     async function toggleLive(which) {
-      const pin = document.getElementById("vaultPin").value || "1234";
+      const pin = document.getElementById("vaultPin").value;
       const payload = {pin};
       if (which === "options") payload.options_live_enabled = !vaultState.options_live_enabled;
       if (which === "funding") payload.funding_live_enabled = !vaultState.funding_live_enabled;
