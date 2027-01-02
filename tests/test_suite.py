@@ -30,19 +30,6 @@ from options.scanner import ROISessionTracker, _normalize_delta_margin_factor, c
 def run_tests() -> None:
     client = TestClient(app)
 
-    # 0. Nothing is reachable without logging in
-    assert client.get("/healthz").status_code == 200
-    assert client.get("/api/live/status").status_code == 401
-    assert client.post("/api/live/kill").status_code == 401
-    assert client.get("/", follow_redirects=False).status_code == 303
-    login = client.post(
-        "/login",
-        content="password=test-only-password",
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
-        follow_redirects=False,
-    )
-    assert login.status_code == 303
-
     # 1. HTML pages
     for route in ("/", "/paper", "/funding", "/funding-paper", "/live"):
         resp = client.get(route)

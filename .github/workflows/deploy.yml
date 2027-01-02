@@ -22,21 +22,12 @@ jobs:
     steps:
       - name: Deploy Modular Gold Detector v7
         uses: appleboy/ssh-action@v1.0.3
-        env:
-          SITE_PASSWORD: ${{ secrets.SITE_PASSWORD }}
         with:
           host: 129.203.83.110
           username: ubuntu
           key: ${{ secrets.SSH_KEY }}
-          envs: SITE_PASSWORD
           script: |
             set -eu
-
-            # Stop here, leaving the running site untouched, if no password is set
-            if [ "${#SITE_PASSWORD}" -lt 12 ]; then
-              echo "Add a repository secret named SITE_PASSWORD (12+ characters). Nothing was changed."
-              exit 1
-            fi
 
             sudo apt-get update && sudo apt-get install -y python3-pip git curl psmisc
             sudo iptables -C INPUT -p tcp --dport 8000 -j ACCEPT 2>/dev/null || sudo iptables -I INPUT 1 -p tcp --dport 8000 -j ACCEPT
@@ -58,12 +49,7 @@ jobs:
             GD_PAPER_DATA_DIR=/tmp/gd_ci_paper python3 ~/gold-detector.new/tests/test_suite.py
             rm -rf /tmp/gd_ci_paper
 
-            # Store the password where only the server user can read it
-            ( umask 077
-              escaped=$(printf '%s' "$SITE_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')
-              printf 'GD_PASSWORD="%s"\n' "$escaped" > ~/data/site.env )
-
-            printf "[Unit]\nDescription=Gold Detector v7 Modular Scanner\nAfter=network.target\n\n[Service]\nUser=ubuntu\nUMask=0077\nWorkingDirectory=/home/ubuntu/gold-detector\nEnvironment=GD_DATA_DIR=/home/ubuntu/data\nEnvironmentFile=/home/ubuntu/data/site.env\nExecStart=/usr/bin/python3 /home/ubuntu/gold-detector/main.py\nRestart=always\nRestartSec=3\n\n[Install]\nWantedBy=multi-user.target\n" | sudo tee /etc/systemd/system/scanner.service > /dev/null
+            printf "[Unit]\nDescription=Gold Detector v7 Modular Scanner\nAfter=network.target\n\n[Service]\nUser=ubuntu\nUMask=0077\nWorkingDirectory=/home/ubuntu/gold-detector\nEnvironment=GD_DATA_DIR=/home/ubuntu/data\nExecStart=/usr/bin/python3 /home/ubuntu/gold-detector/main.py\nRestart=always\nRestartSec=3\n\n[Install]\nWantedBy=multi-user.target\n" | sudo tee /etc/systemd/system/scanner.service > /dev/null
 
             # Swap in the new version
             sudo systemctl stop scanner || true

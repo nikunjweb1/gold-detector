@@ -37,7 +37,7 @@ jobs:
 
       - name: Type report (information only)
         continue-on-error: true
-        run: mypy --ignore-missing-imports --explicit-package-bases bybit_paper funding options orderflow auth.py config.py live_vault.py
+        run: mypy --ignore-missing-imports --explicit-package-bases bybit_paper funding options orderflow config.py live_vault.py
 
       - name: Dependency security report (information only)
         continue-on-error: true
