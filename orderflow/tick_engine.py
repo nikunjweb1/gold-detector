@@ -210,7 +210,7 @@ def clear_local_ticks(symbol: str) -> Dict[str, Any]:
 # Vectorized Exact Millisecond Exit Scanner (Zero Lookahead, Trade-Through TP)
 # ---------------------------------------------------------------------------
 
-def _scan_ticks_for_exit(
+def _scan_full(
     pos: Dict[str, Any],
     ts_ms: np.ndarray,
     prices: np.ndarray,
@@ -400,6 +400,22 @@ def _scan_ticks_for_exit(
     if exp_idx < n:
         fill_px = float(prices[exp_idx]) * (1.0 - side * exit_half_spread)
         return (exp_idx, fill_px, "TIME", exit_half_spread), pos
+    return None, pos
+
+
+_SCAN_CHUNK = 20_000
+
+
+def _scan_ticks_for_exit(pos, ts_ms, prices, start_idx, use_trail, fee_rt,
+                         exit_half_spread=0.0, tp_through_buf=0.0):
+    n, lo, size = len(prices), start_idx, _SCAN_CHUNK
+    while lo < n:
+        hi = min(n, lo + size)
+        ex, pos = _scan_full(pos, ts_ms[:hi], prices[:hi], lo, use_trail, fee_rt,
+                             exit_half_spread=exit_half_spread, tp_through_buf=tp_through_buf)
+        if ex is not None:
+            return ex, pos
+        lo, size = hi, size * 2
     return None, pos
 
 
@@ -593,7 +609,7 @@ def run_tick_backtest_sync(
         date_set = set(tick_dates)
         first_day, last_day = tick_dates[0], tick_dates[-1]
 
-        bars = bars_override if bars_override is not None else load_bars(sym, days=max(days + 10, 45), tf_min=tf_min, source="tick")
+        bars = bars_override if bars_override is not None else load_bars(sym, days=max((datetime.now(timezone.utc).date() - datetime.fromisoformat(first_day).date()).days + 10, 45), tf_min=tf_min, source="tick")
         # Strictly clamp bar context end-date to last tick date (fixes mismatch bug!)
         bars = [b for b in bars if b["day"] <= last_day]
         warmup = max(22, (240 // tf_min) + 1) if tf_min <= 60 else 22

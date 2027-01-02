@@ -535,17 +535,21 @@ def start_sync(symbol: str, days: int, source: str = "fast_1m"):
                 end = date.today() - timedelta(days=1)
                 SYNC_STATE["total"] = days
                 built_any = False
+                missing = []
                 for idx, k in enumerate(range(days - 1, -1, -1), 1):
                     d_str = (end - timedelta(days=k)).isoformat()
                     SYNC_STATE["msg"] = f"Tick Footprint {sym} {d_str} ({idx}/{days})"
                     st = _process_tick_day(sym, d_str)
+                    if st == "skip":
+                        missing.append(d_str)
                     if st == "built":
                         built_any = True
                     SYNC_STATE["done"] = idx
                 if built_any:
                     SYNC_STATE["msg"] = f"Compacting {sym} footprints for instant backtests..."
                     compact_symbol_bars(sym)
-                SYNC_STATE["msg"] = f"Ready (Tick): {sym} ({days}d synced)"
+                SYNC_STATE["msg"] = (f"INCOMPLETE {sym}: {len(missing)} of {days} days missing, e.g. {', '.join(missing[:5])}"
+                                     if missing else f"Ready (Tick): {sym} ({days}d synced)")
         except Exception as e:
             SYNC_STATE["error"] = str(e)
             SYNC_STATE["msg"] = f"Error: {e}"

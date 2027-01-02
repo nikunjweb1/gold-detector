@@ -85,6 +85,8 @@ def _rclone_lsf_ticks(remote: str, vault_root: str, sym: str) -> List[str]:
         ["rclone", "lsf", "--files-only", target],
         capture_output=True, text=True, timeout=90, check=False,
     )
+    if proc.returncode != 0 and "directory not found" not in (proc.stderr or "").lower():
+        raise RuntimeError(f"rclone list failed: {(proc.stderr or '').strip()[:240]}")
     if proc.returncode != 0:
         return []
     return sorted(
@@ -219,6 +221,8 @@ def _rclone_lsf_dir(remote_path: str, suffix: str = ".parquet") -> List[str]:
         ["rclone", "lsf", "--files-only", remote_path],
         capture_output=True, text=True, timeout=90, check=False,
     )
+    if proc.returncode != 0 and "directory not found" not in (proc.stderr or "").lower():
+        raise RuntimeError(f"rclone list failed: {(proc.stderr or '').strip()[:240]}")
     if proc.returncode != 0:
         return []
     return sorted(ln.strip() for ln in proc.stdout.splitlines() if ln.strip().endswith(suffix))
