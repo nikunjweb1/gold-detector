@@ -160,14 +160,14 @@ class AlgoManager:
             "status": "RUNNING" if auto_start else "PAUSED",
             "symbols": payload.get("symbols") or [sym],
             "tf_min": tf_min,
-            "entry_mode": str(payload.get("entry_mode") or ("INTRABAR" if int(tf_min) <= 30 else "CANDLE_CLOSE")).upper(),
+            "entry_mode": str(payload.get("entry_mode") or "CANDLE_CLOSE").upper(),
             "order_mode": str(payload.get("order_mode") or "MARKET").upper(),
             "direction": str(payload.get("direction") or "BOTH").upper(),
             "sl_mult": float(payload.get("sl_mult") or 1.0),
             "tp_mult": float(payload.get("tp_mult") or 1.8),
             "vol_mult": float(payload.get("vol_mult") or 1.6),
             "cooldown": int(payload.get("cooldown") if payload.get("cooldown") is not None else 4),
-            "hold_bars": int(payload.get("hold_bars") or 20),
+            "hold_bars": int(payload.get("hold_bars") or {"raw_ignition": 16, "raw_rdelta": 16, "mtf_ignition": 24, "mtf_vpin": 24}.get(skey, 20)),
             "sig_thresh": payload.get("sig_thresh"),
             "use_be_trail": bool(payload.get("use_be_trail", True)),
             "risk_pct": float(payload.get("risk_pct") or 1.0),
@@ -390,10 +390,14 @@ class AlgoManager:
             atr = cand.atr if cand.atr > 0 else (ent_px * 0.005)
 
             if cand.custom_sl is not None and ((cand.side_int == 1 and cand.custom_sl < ent_px) or (cand.side_int == -1 and cand.custom_sl > ent_px)):
-                sl_dist = max(abs(ent_px - cand.custom_sl), ent_px * min_sl_pct)
+                sl_dist = max(min(abs(ent_px - cand.custom_sl), max(atr * max(cand.sl_mult_eff * 1.35, 1.5), ent_px * min_sl_pct)), ent_px * min_sl_pct)
             else:
                 sl_dist = max(atr * cand.sl_mult_eff, ent_px * min_sl_pct)
-            tp_dist = max(atr * cand.tp_mult_eff, sl_dist * 1.8)
+            sl_dist = min(sl_dist, ent_px * 0.025)
+            tp_dist = min(max(atr * cand.tp_mult_eff, sl_dist * 1.25), sl_dist * 3.0)
+            if fee_rt > 0 and tp_dist / ent_px < fee_rt * 5.0:
+                self._reject_signal(algo, cand, "Target too small to cover fees")
+                return {"status": "REJECTED", "reason": "Target too small to cover fees"}
 
             sl_px = round_to_step(ent_px - cand.side_int * sl_dist, spec.tick_size, mode="nearest")
             tp_px = round_to_step(ent_px + cand.side_int * tp_dist, spec.tick_size, mode="nearest")

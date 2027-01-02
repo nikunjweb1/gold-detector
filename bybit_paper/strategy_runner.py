@@ -76,7 +76,7 @@ def _calc_vp_from_bins(bins: Dict[float, float], hi: float, lo: float) -> Option
     }
 
 
-def _compute_footprint_imbalances(levels: Dict[int, List[float]], bin_sz: float, min_usd: float) -> Tuple[int, int, int, int]:
+def _minute_imbalances(levels: Dict[int, List[float]], bin_sz: float, min_usd: float) -> Tuple[int, int, int, int]:
     """Exact 300% diagonal buy/sell imbalance & 3-level stacked footprint detector."""
     if not levels:
         return 0, 0, 0, 0
@@ -100,6 +100,19 @@ def _compute_footprint_imbalances(levels: Dict[int, List[float]], bin_sz: float,
         if si_flags.get(bn) == 1 and si_flags.get(bn - 1) == 1 and si_flags.get(bn - 2) == 1:
             stk_s = 1
     return sum(bi_flags.values()), sum(si_flags.values()), stk_b, stk_s
+
+
+def _compute_footprint_imbalances(levels, bin_sz, min_usd):
+    """Sum imbalance counts and take the max stacked flag over 1-minute footprints."""
+    minutes = {}
+    for key, val in levels.items():
+        minute, bn = key if isinstance(key, tuple) else (0, key)
+        minutes.setdefault(minute, {})[bn] = val
+    rows = [_minute_imbalances(m, bin_sz, min_usd) for m in minutes.values()]
+    if not rows:
+        return 0, 0, 0, 0
+    bi, si, sb, ss = zip(*rows)
+    return sum(bi), sum(si), max(sb), max(ss)
 
 
 class LiveFootprintAggregator:
@@ -207,7 +220,7 @@ class LiveFootprintAggregator:
 
         self.cum_pv += pv
         self.cum_v += vol
-        self.cum_p2v += (c * c) * vol
+        self.cum_p2v += (((h + l + c) / 3.0) ** 2) * vol
         self.cvd += delta
         vwap = self.cum_pv / self.cum_v if self.cum_v > 0 else c
         var_vwap = max(0.0, (self.cum_p2v / self.cum_v) - (vwap * vwap)) if self.cum_v > 0 else 0.0
@@ -301,7 +314,7 @@ class LiveFootprintAggregator:
         cb["vol"] += size
         cb["pv"] += price * size
         bn = int(math.floor(price / self.bin_sz))
-        lvl = self.cur_levels.setdefault(bn, [0.0, 0.0])
+        lvl = self.cur_levels.setdefault((ts_ms // 60000, bn), [0.0, 0.0])
         if side == "BUY":
             cb["bvol"] += size
             lvl[0] += size
@@ -438,10 +451,14 @@ class ForwardStrategyRunner:
         atr = float(bar["atr"] or (ent_px * 0.005))
 
         if custom_sl is not None and ((side_int == 1 and custom_sl < ent_px) or (side_int == -1 and custom_sl > ent_px)):
-            dist = max(abs(ent_px - custom_sl), ent_px * min_sl_pct)
+            dist = max(min(abs(ent_px - custom_sl), max(atr * max(sl_m * 1.35, 1.5), ent_px * min_sl_pct)), ent_px * min_sl_pct)
         else:
             dist = max(atr * sl_m, ent_px * min_sl_pct)
-        tp_dist = max(atr * tp_m, dist * 1.8)
+        dist = min(dist, ent_px * 0.025)
+        tp_dist = min(max(atr * tp_m, dist * 1.25), dist * 3.0)
+        if fee_rt > 0 and tp_dist / ent_px < fee_rt * 5.0:
+            self.ledger.update_bot_progress(bot["bot_id"], bar["ts"])
+            return None
 
         sl_px = round_to_step(ent_px - side_int * dist, spec.tick_size, mode="nearest")
         tp_px = round_to_step(ent_px + side_int * tp_dist, spec.tick_size, mode="nearest")

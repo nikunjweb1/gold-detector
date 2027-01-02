@@ -888,6 +888,11 @@ def run_tick_backtest_sync(
             except Exception:
                 pass
 
+    for st in st_state.values():
+        if st["pos"] is not None and last_known_px is not None:
+            px = last_known_px * (1.0 - st["pos"]["side"] * half_spread)
+            _close_position(st, int(last_ts_sec) * 1000, px, "TIME", half_spread)
+
     results = {}
     for meta in selected_metas:
         skey = meta["key"]
