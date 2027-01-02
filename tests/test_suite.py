@@ -13,7 +13,6 @@ import tempfile
 
 # Ensure isolated temp data dir for tests
 os.environ["GD_DATA_DIR"] = tempfile.mkdtemp(prefix="gd_test_")
-os.environ["GD_PASSWORD"] = "test-only-password"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)

@@ -15,7 +15,6 @@ from fastapi import Body, FastAPI, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 import uvicorn
 
-from auth import SiteAuthMiddleware
 from config import get_bybit_worker_base, set_bybit_worker_base
 from funding.paper_engine import FUNDING_PAPER_ENGINE
 from funding.scanner import get_funding_scan
@@ -26,7 +25,6 @@ from orderflow.router import inject_orderflow_nav, router as orderflow_router
 from bybit_paper.router import router as bybit_paper_router
 
 app = FastAPI(title="Gold Detector v7 — Modular Arbitrage Platform")
-app.add_middleware(SiteAuthMiddleware)
 app.include_router(orderflow_router)
 app.include_router(bybit_paper_router)
 TEMPLATES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
@@ -41,6 +39,11 @@ def _render_html(filename: str) -> HTMLResponse:
 @app.exception_handler(Exception)
 async def global_json_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     return JSONResponse(status_code=500, content={"detail": str(exc), "path": str(request.url.path)})
+
+
+@app.get("/healthz")
+def healthz() -> JSONResponse:
+    return JSONResponse({"ok": True})
 
 
 @app.get("/", response_class=HTMLResponse)

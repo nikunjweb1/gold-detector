@@ -11,14 +11,48 @@ import hmac
 import os
 import secrets
 import threading
+import time
 from typing import Any, Dict, List, Optional
 
-from auth import Lockout
 from config import atomic_save_json, data_path, ist_str, load_json, safe_float
 
 DEFAULT_PIN = "1234"
 MIN_PIN_LENGTH = 6
 PBKDF2_ITERATIONS = 200_000
+MAX_FAILURES = 5
+LOCKOUT_SECONDS = 15 * 60
+
+
+class Lockout:
+    """Blocks a key after too many wrong attempts within a time window."""
+
+    def __init__(self, max_failures: int = MAX_FAILURES, window: int = LOCKOUT_SECONDS) -> None:
+        self.max_failures = max_failures
+        self.window = window
+        self._failures: Dict[str, List[float]] = {}
+        self._lock = threading.Lock()
+
+    def _recent(self, key: str) -> List[float]:
+        cutoff = time.time() - self.window
+        recent = [t for t in self._failures.get(key, []) if t > cutoff]
+        if recent:
+            self._failures[key] = recent
+        else:
+            self._failures.pop(key, None)
+        return recent
+
+    def is_locked(self, key: str) -> bool:
+        with self._lock:
+            return len(self._recent(key)) >= self.max_failures
+
+    def fail(self, key: str) -> None:
+        with self._lock:
+            self._recent(key)
+            self._failures.setdefault(key, []).append(time.time())
+
+    def clear(self, key: str) -> None:
+        with self._lock:
+            self._failures.pop(key, None)
 
 
 def _hash_pin(pin: str) -> str:
