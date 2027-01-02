@@ -1,85 +1,67 @@
-"""Run from the gold-detector folder:  python apply_fixes.py"""
-import pathlib, subprocess, sys
+"""180-day BTC/ETH tick backtest, run by GitHub Actions. Writes backtest_results.md."""
+import os, subprocess, sys
+from datetime import datetime, timedelta, timezone
 
-ENGINE = "orderflow/tick_engine.py"
-COMPACT = "orderflow/tick_compactor.py"
-BUILDER = "orderflow/data_builder.py"
+sys.path.insert(0, os.getcwd())
+import duckdb
+from orderflow import data_builder as db
+from orderflow.tick_engine import run_tick_backtest_sync
 
-original = {p: pathlib.Path(p).read_text(encoding="utf-8") for p in (ENGINE, COMPACT, BUILDER)}
-new = dict(original)
-
-def swap(path, old, repl, count=1):
-    found = new[path].count(old)
-    if found != count:
-        sys.exit(f"STOPPED, nothing changed: expected {count} match in {path}, found {found}: {old!r}")
-    new[path] = new[path].replace(old, repl)
-
-# 1. Load enough candle history to cover the whole tick period
-swap(ENGINE, 'load_bars(sym, days=max(days + 10, 45), tf_min=tf_min, source="tick")',
-     'load_bars(sym, days=max((datetime.now(timezone.utc).date() - datetime.fromisoformat(first_day).date()).days + 10, 45), tf_min=tf_min, source="tick")')
-
-# 2. Faster exit search: same rules, scanned in growing blocks
-swap(ENGINE, "def _scan_ticks_for_exit(", "def _scan_full(")
-WRAPPER = '''_SCAN_CHUNK = 20_000
+DAYS, TF = 180, 15
+download = db._download_file
+current = {}
 
 
-def _scan_ticks_for_exit(pos, ts_ms, prices, start_idx, use_trail, fee_rt,
-                         exit_half_spread=0.0, tp_through_buf=0.0):
-    n, lo, size = len(prices), start_idx, _SCAN_CHUNK
-    while lo < n:
-        hi = min(n, lo + size)
-        ex, pos = _scan_full(pos, ts_ms[:hi], prices[:hi], lo, use_trail, fee_rt,
-                             exit_half_spread=exit_half_spread, tp_through_buf=tp_through_buf)
-        if ex is not None:
-            return ex, pos
-        lo, size = hi, size * 2
-    return None, pos
+def download_and_keep_ticks(url, dst, timeout=120):
+    ok, code = download(url, dst, timeout)
+    if not ok:
+        ok, code = download(url, dst, timeout)  # one retry
+    if ok:
+        folder = os.path.join(db.TICKS_DIR, current["sym"])
+        os.makedirs(folder, exist_ok=True)
+        out = os.path.join(folder, f"{current['sym']}_{current['day']}_ticks.parquet")
+        con = duckdb.connect()
+        con.execute(f"""COPY (
+            SELECT CAST(CASE WHEN CAST(timestamp AS DOUBLE) > 1e12 THEN CAST(timestamp AS DOUBLE)
+                             ELSE CAST(timestamp AS DOUBLE) * 1000 END AS BIGINT) AS ts_ms,
+                   CAST(price AS DOUBLE) AS price
+            FROM read_csv_auto('{dst}') ORDER BY ts_ms
+        ) TO '{out}' (FORMAT PARQUET, COMPRESSION ZSTD)""")
+        con.close()
+    return ok, code
 
 
-def _read_day_ticks_from_con('''
-swap(ENGINE, "def _read_day_ticks_from_con(", WRAPPER)
+db._download_file = download_and_keep_ticks
+end = datetime.now(timezone.utc).date() - timedelta(days=2)
+report = [f"# BTC and ETH backtest: {DAYS} days to {end}, {TF}m candles",
+          "Default settings. Fees, spread and 250 ms delay included. Funding NOT included.", ""]
 
-# 3. Show real rclone errors
-swap(COMPACT, "    if proc.returncode != 0:\n        return []\n",
-     '    if proc.returncode != 0 and "directory not found" not in (proc.stderr or "").lower():\n'
-     '        raise RuntimeError(f"rclone list failed: {(proc.stderr or \'\').strip()[:240]}")\n'
-     '    if proc.returncode != 0:\n        return []\n', count=2)
+for sym in ("BTCUSDT", "ETHUSDT"):
+    missing = []
+    for k in range(DAYS - 1, -1, -1):
+        day = (end - timedelta(days=k)).isoformat()
+        current.update(sym=sym, day=day)
+        if db._process_tick_day(sym, day) == "skip":
+            missing.append(day)
+        print(sym, day, flush=True)
+    if len(missing) > 5:
+        report.append(f"## {sym}: NO RESULT, {len(missing)} days failed to download\n")
+        continue
+    db.compact_symbol_bars(sym)
+    res = run_tick_backtest_sync({"symbol": sym, "days": DAYS, "tf_min": TF, "strategy": "ALL",
+                                  "use_funding": False, "risk_pct": 0.5})
+    report += [f"## {sym} (missing days: {len(missing)})", "",
+               "| Strategy | Trades | Win % | Profit factor | Return % | Max drawdown % | 1st half net | 2nd half net |",
+               "|---|---|---|---|---|---|---|---|"]
+    middle = datetime.combine(end - timedelta(days=DAYS // 2), datetime.min.time(), timezone.utc).timestamp()
+    for key, s in res["strategies"].items():
+        m = s["metrics"]
+        first = sum(t["net"] for t in s["trades"] if t["entry_ts"] < middle)
+        second = sum(t["net"] for t in s["trades"] if t["entry_ts"] >= middle)
+        report.append(f"| {key} | {m['trades']} | {m['win_rate']} | {m['profit_factor']} | {m['net_ret_pct']} "
+                      f"| {m['max_dd_pct']} | {first:.0f} | {second:.0f} |")
+    report.append("")
 
-# 4. Report days that failed to download
-swap(BUILDER, "built_any = False", "built_any = False\n                missing = []")
-swap(BUILDER, "st = _process_tick_day(sym, d_str)",
-     'st = _process_tick_day(sym, d_str)\n                    if st == "skip":\n                        missing.append(d_str)')
-swap(BUILDER, 'SYNC_STATE["msg"] = f"Ready (Tick): {sym} ({days}d synced)"',
-     'SYNC_STATE["msg"] = (f"INCOMPLETE {sym}: {len(missing)} of {days} days missing, e.g. {\', \'.join(missing[:5])}"\n'
-     '                                     if missing else f"Ready (Tick): {sym} ({days}d synced)")')
-
-for path, text in new.items():
-    compile(text, path, "exec")
-
-TEST = '''
-import numpy as np
-import orderflow.tick_engine as t
-t._SCAN_CHUNK = 7
-rng = np.random.default_rng(1)
-for i in range(3000):
-    px = 100 + np.cumsum(rng.normal(0, 0.15, 2000)); ts = np.arange(2000)
-    side = 1 if i % 2 else -1; d = rng.uniform(0.3, 3); e = float(px[0])
-    pos = dict(side=side, ent_px=e, sl=e - side * d, tp=e + side * d * rng.uniform(1.5, 4),
-               init_dist=d, exp_ts_ms=int(rng.integers(5, 2500)), atr=d * rng.uniform(0.3, 1.5),
-               be_done=False, tr_active=False, peak_px=e)
-    for trail in (True, False):
-        a = t._scan_full(dict(pos), ts, px, 1, trail, 0.0011, 0.0001, 0.01)
-        b = t._scan_ticks_for_exit(dict(pos), ts, px, 1, trail, 0.0011, 0.0001, 0.01)
-        assert a[0] == b[0], (i, trail, a[0], b[0])
-        assert a[0] is not None or a[1] == b[1], (i, trail)
-print("Speed fix test passed: same exits as the old code.")
-'''
-
-for path, text in new.items():
-    pathlib.Path(path).write_text(text, encoding="utf-8")
-
-if subprocess.run([sys.executable, "-c", TEST]).returncode != 0:
-    for path, text in original.items():
-        pathlib.Path(path).write_text(text, encoding="utf-8")
-    sys.exit("Test failed. Your original files have been restored. Send me the error above.")
-print("All fixes applied.")
+with open("backtest_results.md", "w", encoding="utf-8") as fh:
+    fh.write("\n".join(report) + "\n")
+subprocess.run(["git", "add", "-f", "backtest_results.md"], check=True)
